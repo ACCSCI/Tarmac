@@ -4,6 +4,7 @@ import {
   Bell,
   Box,
   Clock,
+  Download,
   Eye,
   EyeOff,
   FileText,
@@ -21,6 +22,7 @@ import {
   Terminal,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import type { PerformanceProfile, ServiceRunner } from '@tarmac/shared';
 import {
@@ -50,6 +52,11 @@ import { createTarmacAuthClient } from './authClient.ts';
 import { getCopy, getInitialLocale, saveLocale, type Locale } from './i18n.ts';
 
 type NavTab = 'overview' | 'devices' | 'services' | 'tasks' | 'vault' | 'tokens' | 'users' | 'alerts' | 'audit';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 export function App() {
   const stored = useMemo(() => getStoredAuth(), []);
@@ -83,6 +90,43 @@ export function App() {
   });
   const [locale, setLocale] = useState<Locale>(() => getInitialLocale());
   const t = useMemo(() => getCopy(locale), [locale]);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(() =>
+    window.matchMedia('(display-mode: standalone)').matches ||
+    (window.navigator as unknown as { standalone?: boolean }).standalone === true,
+  );
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      setIsStandalone(true);
+      setShowInstallHelp(false);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setInstallPrompt(null);
+        setIsStandalone(true);
+      }
+      return;
+    }
+    setShowInstallHelp(true);
+  };
 
   const toggleLocale = () => {
     const next: Locale = locale === 'zh' ? 'en' : 'zh';
@@ -268,11 +312,60 @@ export function App() {
     }
   }, [whoami, refreshAll]);
 
+  const installHelpModal = showInstallHelp ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+      <div className="w-full max-w-md rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-2xl text-xs">
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Download className="h-4 w-4 text-[var(--accent)]" />
+            {locale === 'zh' ? '安装 Tarmac 为独立应用（PWA）' : 'Install Tarmac as a Standalone App'}
+          </div>
+          <button onClick={() => setShowInstallHelp(false)} className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="space-y-2.5 text-[var(--ink-secondary)] leading-relaxed">
+          {locale === 'zh' ? (
+            <>
+              <p>• <strong>Edge / Chrome 桌面端</strong>：点击浏览器地址栏最右侧的「安装 Tarmac」图标，或在菜单选择「应用 → 将此站点安装为应用」。</p>
+              <p>• <strong>iOS Safari</strong>：点击底部「分享」按钮 → 选择「添加到主屏幕」。</p>
+              <p>• <strong>Android Chrome</strong>：点击右上角菜单 → 选择「安装应用 / 添加到主屏幕」。</p>
+            </>
+          ) : (
+            <>
+              <p>• <strong>Edge / Chrome Desktop</strong>: Click the Install icon on the right side of the address bar, or open menu → Apps → Install this site as an app.</p>
+              <p>• <strong>iOS Safari</strong>: Tap Share → Add to Home Screen.</p>
+              <p>• <strong>Android Chrome</strong>: Tap menu → Install app / Add to Home screen.</p>
+            </>
+          )}
+        </div>
+        <div className="mt-4 flex justify-end">
+          <button
+            onClick={() => setShowInstallHelp(false)}
+            className="rounded bg-[var(--accent)] px-4 py-1.5 font-semibold text-[var(--accent-ink)]"
+          >
+            {locale === 'zh' ? '知道了' : 'Got it'}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (!whoami) {
     const needsSetup = setupInitialized === false;
     return (
       <div className="apron-grid relative flex min-h-screen items-center justify-center p-6">
         <div className="fixed top-4 right-4 flex items-center gap-2">
+          {!isStandalone ? (
+            <button
+              type="button"
+              onClick={() => void handleInstallClick()}
+              className="inline-flex items-center gap-1.5 rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)] shadow-sm hover:border-[#F59E0B]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {locale === 'zh' ? '安装应用' : 'Install App'}
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={toggleLocale}
@@ -452,6 +545,7 @@ export function App() {
             </form>
           )}
         </div>
+        {installHelpModal}
       </div>
     );
   }
@@ -668,6 +762,16 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {!isStandalone ? (
+              <button
+                type="button"
+                onClick={() => void handleInstallClick()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)] hover:border-[#F59E0B]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {locale === 'zh' ? '安装应用' : 'Install App'}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={toggleLocale}
@@ -1653,6 +1757,8 @@ export function App() {
           onCreated={() => void refreshAll()}
         />
       ) : null}
+
+      {installHelpModal}
 
       {toast ? (
         <div className="fixed right-5 bottom-5 z-50 rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-4 py-2 text-xs text-[var(--ink-primary)] shadow-xl">
