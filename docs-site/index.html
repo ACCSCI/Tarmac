@@ -622,6 +622,7 @@
         </a>
         <nav class="nav-links">
           <a href="#install" data-i18n="navInstall">Install</a>
+          <a href="#quickstart" data-i18n="navGuide">How to Use</a>
           <a href="#architecture" data-i18n="navArch">Architecture</a>
           <a href="#features" data-i18n="navFeat">Capabilities</a>
           <a href="#compare" data-i18n="navCompare">Compare</a>
@@ -770,6 +771,56 @@
         </div>
       </section>
 
+      <!-- HOW TO USE / CONNECT YOUR AI AGENT -->
+      <section id="quickstart">
+        <div class="section-head">
+          <h2 data-i18n="guideTitle">How to connect your local AI Agent (3 minutes)</h2>
+          <p data-i18n="guideSub">
+            Once installed, sign in once via browser approval — then give your coding agent either the CLI or the built-in 14-tool MCP server.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <span class="card-tag">STEP 01 · LOGIN</span>
+            <h3 data-i18n="g1Title">Browser Login (Like cf cli)</h3>
+            <p data-i18n="g1Desc" style="margin-bottom: 12px">
+              Run once on your laptop. Your browser opens an approval page — click Approve and credentials are saved to ~/.tarmac/config.json.
+            </p>
+            <pre class="cmd-box mono" style="margin: 0; font-size: 11.5px; padding: 10px 12px; display: block">tarmac auth login \
+  --url https://ops.example.com</pre>
+          </div>
+
+          <div class="card">
+            <span class="card-tag">OPTION A · MCP (RECOMMENDED)</span>
+            <h3 data-i18n="g2Title">Plug into Any MCP Agent</h3>
+            <p data-i18n="g2Desc" style="margin-bottom: 12px">
+              Add this to Claude Code, Cursor, Windsurf, or Antigravity MCP config. Your agent immediately discovers all 14 fleet tools.
+            </p>
+            <pre class="cmd-box mono" style="margin: 0; font-size: 11px; padding: 10px 12px; display: block">{
+  "mcpServers": {
+    "tarmac": {
+      "command": "tarmac",
+      "args": ["mcp", "serve"]
+    }
+  }
+}</pre>
+          </div>
+
+          <div class="card">
+            <span class="card-tag">OPTION B · CLI PROMPT</span>
+            <h3 data-i18n="g3Title">Or Just Tell Your Agent</h3>
+            <p data-i18n="g3Desc" style="margin-bottom: 12px">
+              Drop one sentence into AGENTS.md / CLAUDE.md or chat — every command outputs clean JSON for zero-friction automation.
+            </p>
+            <pre class="cmd-box mono" id="agentPromptBox" style="margin: 0; font-size: 11px; padding: 10px 12px; display: block; white-space: pre-wrap"></pre>
+            <button class="btn" id="copyPromptBtn" type="button" style="margin-top: 10px; width: 100%; font-size: 12px" data-i18n="copyPrompt">
+              Copy Agent Prompt
+            </button>
+          </div>
+        </div>
+      </section>
+
       <!-- ARCHITECTURE -->
       <section id="architecture">
         <div class="section-head">
@@ -870,9 +921,20 @@
       const I18N = {
         zh: {
           navInstall: '一键安装',
+          navGuide: '怎么用',
           navArch: '架构',
           navFeat: '核心能力',
           navCompare: '对比',
+          guideTitle: '3 分钟让你的本地 AI Agent 用上 Tarmac',
+          guideSub: '安装后在终端授权登录一次，你的 Claude Code / Cursor / Codex / OpenCode 就能通过 MCP 或 CLI 直接调度全部设备。',
+          g1Title: '1. 浏览器一键授权登录',
+          g1Desc: '在本地终端跑一行命令，自动弹出浏览器核对码确认页，点「批准」后凭证自动保存到 ~/.tarmac/config.json。',
+          g2Title: '2A. 接入原生 MCP（推荐）',
+          g2Desc: '写入 Claude Code / Cursor / Antigravity 的 MCP 配置，AI 自动获得 14 个原生运维工具，无需额外写提示词。',
+          g3Title: '2B. 或直接告诉 AI 用 tarmac CLI',
+          g3Desc: '把下面这段话写进 AGENTS.md / CLAUDE.md 或直接发给 AI（全命令原生支持 --json 输出）：',
+          copyPrompt: '复制 Agent 提示词',
+          agentPrompt: '我已安装并登录 tarmac CLI（所有命令支持 --json）。当需要查看服务器/电脑状态、端口占用、部署或重启服务、查看日志、读取/注入密钥、或 SSH 连算力机时，请优先使用 `tarmac` 命令（运行 `tarmac --help` 查看全部子命令）。',
           eyebrow: 'AGENT 时代的统一设备控制面',
           heroTitle: '为你的每一台设备与 AI Agent 打造的统一停机坪。',
           heroLead:
@@ -916,9 +978,20 @@
         },
         en: {
           navInstall: 'Install',
+          navGuide: 'How to Use',
           navArch: 'Architecture',
           navFeat: 'Capabilities',
           navCompare: 'Compare',
+          guideTitle: 'How to connect your local AI Agent (3 minutes)',
+          guideSub: 'Sign in once via browser approval — then give Claude Code, Cursor, Codex, or OpenCode either the 14-tool MCP server or the JSON-first CLI.',
+          g1Title: '1. Browser Login (Like cf cli)',
+          g1Desc: 'Run once on your machine. Your browser opens a verification code page — click Approve and credentials save to ~/.tarmac/config.json.',
+          g2Title: '2A. Plug into MCP (Recommended)',
+          g2Desc: 'Add this snippet to Claude Code, Cursor, or Antigravity MCP config. Your agent immediately discovers all 14 fleet tools.',
+          g3Title: '2B. Or Tell Your Agent to Use CLI',
+          g3Desc: 'Paste this into AGENTS.md / CLAUDE.md or chat (every command supports --json):',
+          copyPrompt: 'Copy Agent Prompt',
+          agentPrompt: 'I have `tarmac` CLI installed and authenticated (all commands support --json). Whenever you need to inspect servers/GPUs/ports, deploy or restart services, tail logs, inject secrets, or SSH into compute nodes, use `tarmac` (run `tarmac --help` for full usage).',
           eyebrow: 'AGENT-FIRST FLEET CONTROL PLANE',
           heroTitle: 'One runway for every machine you own — built for AI agents.',
           heroLead:
@@ -1043,6 +1116,8 @@
           const key = el.getAttribute('data-i18n');
           if (dict[key]) el.textContent = dict[key];
         });
+        const promptEl = document.getElementById('agentPromptBox');
+        if (promptEl) promptEl.textContent = dict.agentPrompt;
 
         const fg = document.getElementById('featureGrid');
         fg.innerHTML = dict.features
@@ -1091,6 +1166,14 @@
         const btn = document.getElementById('copyCmdBtn');
         btn.textContent = locale === 'zh' ? '已复制 ✓' : 'Copied ✓';
         setTimeout(() => (btn.textContent = locale === 'zh' ? '复制' : 'Copy'), 1600);
+      };
+
+      document.getElementById('copyPromptBtn').onclick = async () => {
+        const text = I18N[locale].agentPrompt;
+        await navigator.clipboard.writeText(text);
+        const btn = document.getElementById('copyPromptBtn');
+        btn.textContent = locale === 'zh' ? '已复制 ✓' : 'Copied ✓';
+        setTimeout(() => (btn.textContent = I18N[locale].copyPrompt), 1600);
       };
 
       document.getElementById('termTabs').addEventListener('click', (e) => {
