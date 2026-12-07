@@ -66,6 +66,14 @@ export const GpuUsageSchema = z.object({
 });
 export type GpuUsage = z.infer<typeof GpuUsageSchema>;
 
+export const HardwareInfoSchema = z.object({
+  cpuModel: z.string().optional(),
+  cpuCores: z.number().int().positive().optional(),
+  osPretty: z.string().optional(),
+  machineModel: z.string().optional(),
+});
+export type HardwareInfo = z.infer<typeof HardwareInfoSchema>;
+
 export const MetricsSnapshotSchema = z.object({
   cpuPercent: z.number().min(0).max(100),
   memoryTotalBytes: z.number().nonnegative(),
@@ -75,6 +83,7 @@ export const MetricsSnapshotSchema = z.object({
   uptimeSeconds: z.number().nonnegative(),
   disks: z.array(DiskUsageSchema).default([]),
   gpus: z.array(GpuUsageSchema).default([]),
+  hardware: HardwareInfoSchema.optional(),
   collectedAt: z.string(),
 });
 export type MetricsSnapshot = z.infer<typeof MetricsSnapshotSchema>;

@@ -1,9 +1,11 @@
 import os from 'node:os';
+import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import type {
   AccessEndpoint,
   DiskUsage,
   GpuUsage,
+  HardwareInfo,
   MetricsSnapshot,
   PortEntry,
   RuntimeCapability,
@@ -237,6 +239,71 @@ export function collectGpus(): GpuUsage[] {
   }
 }
 
+// ---- Hardware & OS model info (cached once per process) ----
+
+let cachedHardware: HardwareInfo | null = null;
+
+function readTrimmedFile(filePath: string): string | undefined {
+  try {
+    const text = readFileSync(filePath, 'utf8').trim();
+    if (!text || /^(to be filled|default string|none|system product name)$/i.test(text)) {
+      return undefined;
+    }
+    return text;
+  } catch {
+    return undefined;
+  }
+}
+
+export function collectHardwareInfo(): HardwareInfo {
+  if (cachedHardware) return cachedHardware;
+
+  const cpus = os.cpus();
+  const cpuModel = cpus[0]?.model?.replace(/\s+/g, ' ').trim() || undefined;
+  const cpuCores = cpus.length > 0 ? cpus.length : undefined;
+
+  let osPretty: string | undefined;
+  let machineModel: string | undefined;
+
+  if (process.platform === 'linux') {
+    const osRelease = readTrimmedFile('/etc/os-release');
+    if (osRelease) {
+      const m = /^PRETTY_NAME="?([^"\n]+)"?/m.exec(osRelease);
+      if (m?.[1]) osPretty = m[1].trim();
+    }
+    const product = readTrimmedFile('/sys/devices/virtual/dmi/id/product_name');
+    const vendor = readTrimmedFile('/sys/devices/virtual/dmi/id/sys_vendor');
+    machineModel = product && vendor && !product.toLowerCase().includes(vendor.toLowerCase())
+      ? `${vendor} ${product}`
+      : product;
+  } else if (process.platform === 'win32') {
+    const ps = runCommand(
+      'powershell -NoProfile -Command "$os=(Get-CimInstance Win32_OperatingSystem).Caption; $cs=Get-CimInstance Win32_ComputerSystem; Write-Output ($os + \'|\' + $cs.Manufacturer + \' \' + $cs.Model)"',
+      4000,
+    );
+    if (ps.ok && ps.stdout.trim()) {
+      const [caption, model] = ps.stdout.trim().split('|');
+      if (caption?.trim()) osPretty = caption.trim();
+      if (model?.trim() && !/to be filled|default string/i.test(model)) {
+        machineModel = model.replace(/\s+/g, ' ').trim();
+      }
+    }
+  } else if (process.platform === 'darwin') {
+    const ver = runCommand('sw_vers -productVersion', 2000);
+    if (ver.ok && ver.stdout.trim()) osPretty = `macOS ${ver.stdout.trim()}`;
+    const model = runCommand('sysctl -n hw.model', 2000);
+    if (model.ok && model.stdout.trim()) machineModel = model.stdout.trim();
+  }
+
+  cachedHardware = {
+    ...(cpuModel ? { cpuModel } : {}),
+    ...(cpuCores ? { cpuCores } : {}),
+    ...(osPretty ? { osPretty } : {}),
+    ...(machineModel ? { machineModel } : {}),
+  };
+  return cachedHardware;
+}
+
 // ---- Metrics ----
 
 export async function collectMetrics(sampleMs = 100): Promise<MetricsSnapshot> {
@@ -271,6 +338,7 @@ export async function collectMetrics(sampleMs = 100): Promise<MetricsSnapshot> {
     uptimeSeconds: os.uptime(),
     disks: collectDisks(),
     gpus: collectGpus(),
+    hardware: collectHardwareInfo(),
     collectedAt: new Date().toISOString(),
   };
 }

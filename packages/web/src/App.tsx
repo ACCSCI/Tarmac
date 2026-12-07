@@ -861,6 +861,18 @@ export function App() {
                                 <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
                                   {d.directUrl || d.hostname || d.id}
                                 </div>
+                                {d.metrics?.hardware ? (
+                                  <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                    {d.metrics.hardware.machineModel ? <span>{d.metrics.hardware.machineModel}</span> : null}
+                                    {d.metrics.hardware.cpuModel ? (
+                                      <span>
+                                        {d.metrics.hardware.cpuModel}
+                                        {d.metrics.hardware.cpuCores ? ` (${d.metrics.hardware.cpuCores}C)` : ''}
+                                      </span>
+                                    ) : null}
+                                    {d.metrics.hardware.osPretty ? <span>· {d.metrics.hardware.osPretty}</span> : null}
+                                  </div>
+                                ) : null}
                               </div>
                               <StatusBadge status={d.status} />
                             </div>
@@ -966,6 +978,26 @@ export function App() {
                         <div className="font-mono text-xs text-[var(--ink-muted)]">
                           ID: {d.id} · Direct: {d.directUrl || 'Not reported'} · Last seen: {formatRelativeTime(d.lastSeenAt)}
                         </div>
+                        {d.metrics?.hardware ? (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                            {d.metrics.hardware.machineModel ? (
+                              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
+                                {d.metrics.hardware.machineModel}
+                              </span>
+                            ) : null}
+                            {d.metrics.hardware.cpuModel ? (
+                              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
+                                {d.metrics.hardware.cpuModel}
+                                {d.metrics.hardware.cpuCores ? ` · ${d.metrics.hardware.cpuCores}C` : ''}
+                              </span>
+                            ) : null}
+                            {d.metrics.hardware.osPretty ? (
+                              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
+                                {d.metrics.hardware.osPretty}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-4">
