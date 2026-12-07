@@ -101,7 +101,8 @@ jobs:
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
           gh release create "$TAG_NAME" dist-artifacts/* \
+            --repo "${{ github.repository }}" \
             --title "Tarmac $TAG_NAME" \
             --notes "Prebuilt zero-dependency binaries for Tarmac CLI & Agent across Windows, macOS (Apple Silicon & Intel), and Linux (x64 & ARM64)." \
             --latest \
-          || gh release upload "$TAG_NAME" dist-artifacts/* --clobber
+          || gh release upload "$TAG_NAME" dist-artifacts/* --repo "${{ github.repository }}" --clobber
