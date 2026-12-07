@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Tarmac One-Line Installer (macOS / Linux)
-# Supports custom install directory via --dir <path> or TARMAC_DIR env var.
-# Example:
+# Downloads prebuilt zero-dependency binaries from GitHub Releases into any chosen directory.
+# Usage:
 #   curl -fsSL https://accsci.github.io/Tarmac/install.sh | bash -s -- --dir ~/.tarmac
 
-REPO_URL="${TARMAC_REPO_URL:-https://github.com/ACCSCI/Tarmac.git}"
+REPO="ACCSCI/Tarmac"
 INSTALL_DIR="${TARMAC_DIR:-$HOME/.tarmac}"
 BIN_DIR="${HOME}/.local/bin"
 
@@ -22,49 +22,55 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64|amd64) ARCH="x64" ;;
+  arm64|aarch64) ARCH="arm64" ;;
+  *) echo "Unsupported architecture: $ARCH"; exit 1 ;;
+esac
+
+case "$OS" in
+  linux|darwin) TARGET="${OS}-${ARCH}" ;;
+  *) echo "Unsupported OS: $OS"; exit 1 ;;
+esac
+
 echo ""
-echo "  TARMAC · Fleet & Agent Control Plane Installer"
+echo "  TARMAC · Prebuilt Binary Installer (${TARGET})"
 echo "  Install location: ${INSTALL_DIR}"
 echo ""
 
-if ! command -v git >/dev/null 2>&1; then
-  echo "Error: git is required. Please install git first."
-  exit 1
-fi
+mkdir -p "${INSTALL_DIR}/bin" "${BIN_DIR}"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "${TMP_DIR}"' EXIT
 
-if ! command -v bun >/dev/null 2>&1; then
-  echo "Installing Bun runtime..."
-  curl -fsSL https://bun.sh/install | bash
-  export BUN_INSTALL="${HOME}/.bun"
-  export PATH="${BUN_INSTALL}/bin:${PATH}"
-fi
+URL="https://github.com/${REPO}/releases/latest/download/tarmac-${TARGET}.tar.gz"
+echo "Downloading ${URL}..."
 
-mkdir -p "$(dirname "${INSTALL_DIR}")" "${BIN_DIR}"
-
-if [ -d "${INSTALL_DIR}/.git" ]; then
-  echo "Updating existing installation at ${INSTALL_DIR}..."
-  git -C "${INSTALL_DIR}" pull --ff-only
+if curl -fsSL "${URL}" -o "${TMP_DIR}/tarmac.tar.gz"; then
+  tar -xzf "${TMP_DIR}/tarmac.tar.gz" -C "${TMP_DIR}"
+  cp "${TMP_DIR}/tarmac-${TARGET}/tarmac" "${INSTALL_DIR}/bin/tarmac"
+  cp "${TMP_DIR}/tarmac-${TARGET}/tarmac-agent" "${INSTALL_DIR}/bin/tarmac-agent"
+  chmod +x "${INSTALL_DIR}/bin/tarmac" "${INSTALL_DIR}/bin/tarmac-agent"
 else
-  echo "Cloning Tarmac into ${INSTALL_DIR}..."
-  git clone --depth 1 "${REPO_URL}" "${INSTALL_DIR}"
+  echo "Prebuilt archive unavailable; falling back to source build..."
+  if ! command -v bun >/dev/null 2>&1; then
+    curl -fsSL https://bun.sh/install | bash
+    export PATH="${HOME}/.bun/bin:${PATH}"
+  fi
+  git clone --depth 1 "https://github.com/${REPO}.git" "${TMP_DIR}/src"
+  (cd "${TMP_DIR}/src" && bun install && \
+    bun build packages/cli/src/index.ts --compile --outfile "${INSTALL_DIR}/bin/tarmac" && \
+    bun build packages/agent/src/index.ts --compile --outfile "${INSTALL_DIR}/bin/tarmac-agent")
 fi
-
-cd "${INSTALL_DIR}"
-echo "Installing dependencies..."
-bun install --frozen-lockfile 2>/dev/null || bun install
-
-echo "Building single-binary tarmac CLI & tarmac-agent..."
-mkdir -p "${INSTALL_DIR}/bin"
-bun build packages/cli/src/index.ts --compile --outfile "${INSTALL_DIR}/bin/tarmac"
-bun build packages/agent/src/index.ts --compile --outfile "${INSTALL_DIR}/bin/tarmac-agent"
 
 ln -sf "${INSTALL_DIR}/bin/tarmac" "${BIN_DIR}/tarmac"
 ln -sf "${INSTALL_DIR}/bin/tarmac-agent" "${BIN_DIR}/tarmac-agent"
 
 echo ""
 echo "✓ Installed tarmac & tarmac-agent to ${INSTALL_DIR}/bin"
-echo "✓ Symlinked into ${BIN_DIR}"
+echo "✓ Linked into ${BIN_DIR}"
 echo ""
-echo "Next step (browser login like cf auth login):"
+echo "Sign in via browser approval:"
 echo "  tarmac auth login --url https://your-tarmac-domain"
 echo ""

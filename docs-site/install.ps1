@@ -14,57 +14,37 @@ if (-not $InstallDir) {
   }
 }
 
+$BinDir = Join-Path $InstallDir "bin"
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+
 Write-Host ""
-Write-Host "  TARMAC · Fleet & Agent Control Plane Installer" -ForegroundColor Yellow
+Write-Host "  TARMAC · Prebuilt Windows Installer (windows-x64)" -ForegroundColor Yellow
 Write-Host "  Install location: $InstallDir" -ForegroundColor Cyan
 Write-Host ""
 
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-  throw "git is required. Please install Git for Windows first."
-}
+$ZipUrl = "https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-windows-x64.zip"
+$TmpZip = Join-Path $env:TEMP "tarmac-windows-x64.zip"
+$TmpExtract = Join-Path $env:TEMP "tarmac-extract-$(Get-Random)"
 
-if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
-  Write-Host "Installing Bun runtime..."
-  irm https://bun.sh/install.ps1 | iex
-  $env:PATH = "$env:USERPROFILE\.bun\bin;$env:PATH"
-}
-
-$Parent = Split-Path -Parent $InstallDir
-if ($Parent -and -not (Test-Path $Parent)) {
-  New-Item -ItemType Directory -Force -Path $Parent | Out-Null
-}
-
-if (Test-Path (Join-Path $InstallDir ".git")) {
-  Write-Host "Updating existing installation..."
-  git -C $InstallDir pull --ff-only
-} else {
-  Write-Host "Cloning Tarmac into $InstallDir..."
-  git clone --depth 1 "https://github.com/ACCSCI/Tarmac.git" $InstallDir
-}
-
-Push-Location $InstallDir
 try {
-  Write-Host "Installing dependencies..."
-  bun install
-
-  $BinDir = Join-Path $InstallDir "bin"
-  New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-
-  Write-Host "Compiling tarmac.exe & tarmac-agent.exe..."
-  bun build packages/cli/src/index.ts --compile --outfile (Join-Path $BinDir "tarmac.exe")
-  bun build packages/agent/src/index.ts --compile --outfile (Join-Path $BinDir "tarmac-agent.exe")
-
-  $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-  if ($UserPath -notlike "*$BinDir*") {
-    [Environment]::SetEnvironmentVariable("Path", "$UserPath;$BinDir", "User")
-    $env:PATH = "$env:PATH;$BinDir"
-  }
+  Write-Host "Downloading $ZipUrl..."
+  Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
+  Expand-Archive -Path $TmpZip -DestinationPath $TmpExtract -Force
+  Copy-Item (Join-Path $TmpExtract "tarmac.exe") (Join-Path $BinDir "tarmac.exe") -Force
+  Copy-Item (Join-Path $TmpExtract "tarmac-agent.exe") (Join-Path $BinDir "tarmac-agent.exe") -Force
 } finally {
-  Pop-Location
+  Remove-Item $TmpZip -Force -ErrorAction SilentlyContinue
+  Remove-Item $TmpExtract -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if ($UserPath -notlike "*$BinDir*") {
+  [Environment]::SetEnvironmentVariable("Path", "$UserPath;$BinDir", "User")
+  $env:PATH = "$env:PATH;$BinDir"
 }
 
 Write-Host ""
-Write-Host "Installed tarmac.exe & tarmac-agent.exe to $InstallDir\bin" -ForegroundColor Green
+Write-Host "Installed tarmac.exe & tarmac-agent.exe to $BinDir" -ForegroundColor Green
 Write-Host "Next step (browser login like cf auth login):"
 Write-Host "  tarmac auth login --url https://your-tarmac-domain" -ForegroundColor Yellow
 Write-Host ""

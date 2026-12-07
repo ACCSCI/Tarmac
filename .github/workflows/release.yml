@@ -1,0 +1,107 @@
+name: Release Tarmac Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            bun_target: bun-linux-x64
+            ext: ''
+            archive: tar.gz
+          - os: ubuntu-latest
+            target: linux-arm64
+            bun_target: bun-linux-arm64
+            ext: ''
+            archive: tar.gz
+          - os: macos-latest
+            target: darwin-arm64
+            bun_target: bun-darwin-arm64
+            ext: ''
+            archive: tar.gz
+          - os: macos-latest
+            target: darwin-x64
+            bun_target: bun-darwin-x64
+            ext: ''
+            archive: tar.gz
+          - os: windows-latest
+            target: windows-x64
+            bun_target: bun-windows-x64
+            ext: '.exe'
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Compile tarmac CLI and tarmac-agent
+        shell: bash
+        run: |
+          mkdir -p release-stage/tarmac-${{ matrix.target }}
+          bun build packages/cli/src/index.ts --compile --target=${{ matrix.bun_target }} \
+            --outfile release-stage/tarmac-${{ matrix.target }}/tarmac${{ matrix.ext }}
+          bun build packages/agent/src/index.ts --compile --target=${{ matrix.bun_target }} \
+            --outfile release-stage/tarmac-${{ matrix.target }}/tarmac-agent${{ matrix.ext }}
+          cp README.md release-stage/tarmac-${{ matrix.target }}/
+          if [ "${{ matrix.archive }}" = "tar.gz" ]; then
+            cp deploy/install-agent.sh release-stage/tarmac-${{ matrix.target }}/
+            tar -czf tarmac-${{ matrix.target }}.tar.gz -C release-stage tarmac-${{ matrix.target }}
+          else
+            cp deploy/install-agent.ps1 release-stage/tarmac-${{ matrix.target }}/
+            powershell -NoProfile -Command "Compress-Archive -Path 'release-stage/tarmac-${{ matrix.target }}/*' -DestinationPath 'tarmac-${{ matrix.target }}.zip' -Force"
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarmac-${{ matrix.target }}
+          path: tarmac-${{ matrix.target }}.${{ matrix.archive }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist-artifacts
+        run: sha256sum tarmac-* > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" dist-artifacts/* \
+            --title "Tarmac $TAG_NAME" \
+            --notes "Prebuilt zero-dependency binaries for Tarmac CLI & Agent across Windows, macOS (Apple Silicon & Intel), and Linux (x64 & ARM64)." \
+            --latest \
+          || gh release upload "$TAG_NAME" dist-artifacts/* --clobber

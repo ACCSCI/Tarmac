@@ -442,6 +442,59 @@
         overflow-x: auto;
       }
 
+      .dl-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+
+      .dl-card {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 12px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        transition: all 140ms ease;
+      }
+
+      .dl-card:hover {
+        border-color: var(--accent);
+        transform: translateY(-1px);
+      }
+
+      .dl-card.recommended {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+
+      .dl-card .dl-os {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .dl-card .dl-arch {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        color: var(--ink-3);
+      }
+
+      .dl-card .dl-file {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 10px;
+        color: var(--accent);
+        margin-top: 4px;
+      }
+
+      @media (max-width: 900px) {
+        .dl-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
       /* Architecture Diagram */
       .arch-card {
         border: 1px solid var(--border);
@@ -659,6 +712,45 @@
         </div>
 
         <div class="installer-card">
+          <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px">
+            <div style="font-size: 13px; font-weight: 600" data-i18n="dlHeading">Download Prebuilt Packages (Zero Dependencies)</div>
+            <div style="display: flex; gap: 12px; font-size: 12px; color: var(--ink-2)" class="mono">
+              <a href="https://github.com/ACCSCI/Tarmac/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer" style="color: var(--accent)">SHA256SUMS.txt</a>
+              <a href="https://github.com/ACCSCI/Tarmac/releases" target="_blank" rel="noreferrer">All Releases ↗</a>
+            </div>
+          </div>
+          <div class="dl-grid" id="dlGrid">
+            <a class="dl-card" data-platform="win" href="https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-windows-x64.zip">
+              <span class="dl-os">Windows</span>
+              <span class="dl-arch">x64 · .exe</span>
+              <span class="dl-file">tarmac-windows-x64.zip ↓</span>
+            </a>
+            <a class="dl-card" data-platform="mac-arm" href="https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-darwin-arm64.tar.gz">
+              <span class="dl-os">macOS</span>
+              <span class="dl-arch">Apple Silicon</span>
+              <span class="dl-file">darwin-arm64.tar.gz ↓</span>
+            </a>
+            <a class="dl-card" data-platform="mac-x64" href="https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-darwin-x64.tar.gz">
+              <span class="dl-os">macOS</span>
+              <span class="dl-arch">Intel x64</span>
+              <span class="dl-file">darwin-x64.tar.gz ↓</span>
+            </a>
+            <a class="dl-card" data-platform="linux-x64" href="https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-linux-x64.tar.gz">
+              <span class="dl-os">Linux</span>
+              <span class="dl-arch">x64 · systemd</span>
+              <span class="dl-file">linux-x64.tar.gz ↓</span>
+            </a>
+            <a class="dl-card" data-platform="linux-arm64" href="https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-linux-arm64.tar.gz">
+              <span class="dl-os">Linux</span>
+              <span class="dl-arch">ARM64 · Pi/Edge</span>
+              <span class="dl-file">linux-arm64.tar.gz ↓</span>
+            </a>
+          </div>
+
+          <div style="border-top: 1px solid var(--border); padding-top: 16px; margin-bottom: 12px; font-size: 12px; color: var(--ink-2)" data-i18n="orOneLine">
+            Or pick an install location and run the one-line installer (auto-downloads prebuilt binaries):
+          </div>
+
           <div class="installer-controls">
             <div class="seg" id="osSeg">
               <button type="button" class="active" data-os="unix">macOS / Linux</button>
@@ -793,7 +885,9 @@
           m4: '原生 MCP 与 CLI',
           installTitle: '选个位置，一行命令直接装好。',
           installSub:
-            '借鉴 Magpie 的零摩擦安装体验：自定义安装目录，自动编译单二进制 tarmac CLI 与 Agent，随后通过浏览器一键批准登录（像 cf auth login 一样）。',
+            '借鉴 Magpie 的零摩擦安装体验：直接下载预编译安装包，或自定义安装目录一行命令自动下载单二进制 tarmac CLI 与 Agent。',
+          dlHeading: '直接下载各平台预编译安装包（零依赖，解压即用）',
+          orOneLine: '或者自由选择安装目录，一行命令自动下载安装并配置 PATH：',
           archTitle: '控制面轻驻云端，数据面点对点直连。',
           archSub:
             '控制面永不中转日志、大文件或长构建。Cloudflare Workers 仅负责鉴权并签发 60 秒短期 HMAC Ticket，CLI 随后经 Tailscale 或公网 IP 直连目标设备。',
@@ -837,7 +931,9 @@
           m4: 'Native MCP & CLI',
           installTitle: 'Pick a directory. Install in one command.',
           installSub:
-            'Inspired by Magpie’s zero-friction installer: choose where Tarmac lives, compile single binaries for CLI & Agent, and sign in via browser approval just like cf auth login.',
+            'Inspired by Magpie’s zero-friction installer: download prebuilt archives directly, or pick an install directory to fetch zero-dependency CLI & Agent binaries.',
+          dlHeading: 'Download Prebuilt Packages (Zero Dependencies)',
+          orOneLine: 'Or pick an install location and run the one-line installer (auto-downloads prebuilt binaries):',
           archTitle: 'Control plane in the cloud. Data plane direct.',
           archSub:
             'Tarmac never proxies logs, files, or builds through your control plane. Cloudflare Workers verifies tokens and signs a 60s HMAC ticket — then CLI talks straight to your device over Tailscale or public IP.',
@@ -1009,6 +1105,16 @@
       renderPresets();
       renderInstallCmd();
       document.getElementById('termBody').innerHTML = DEMOS.auth;
+
+      // Auto-highlight visitor's OS download card
+      (function highlightOs() {
+        const ua = navigator.userAgent.toLowerCase();
+        let target = 'linux-x64';
+        if (ua.includes('win')) target = 'win';
+        else if (ua.includes('mac')) target = 'mac-arm';
+        const card = document.querySelector(`.dl-card[data-platform="${target}"]`);
+        if (card) card.classList.add('recommended');
+      })();
     </script>
   </body>
 </html>
