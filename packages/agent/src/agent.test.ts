@@ -1,0 +1,598 @@
+import { describe, expect, test } from 'bun:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  signTicket,
+  type ReportTaskRunRequest,
+  type TokenAction,
+} from '@tarmac/shared';
+import {
+  collectMetrics,
+  detectAccessEndpoints,
+  getCapabilities,
+  listListeningPorts,
+  parseNvidiaSmiOutput,
+  parseSsOutput,
+  parseWindowsNetstatOutput,
+} from './collector.ts';
+import { TaskScheduler, type ScheduledTaskSpec } from './scheduler.ts';
+import { createAgentApp } from './server.ts';
+import { ServiceSupervisor, type ServiceSupervisorEvent } from './supervisor.ts';
+
+async function waitFor(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 10_000,
+  intervalMs = 50,
+): Promise<boolean> {
+  const startedAt = Date.now();
+  for (;;) {
+    if (await predicate()) return true;
+    if (Date.now() - startedAt > timeoutMs) return false;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
+async function killProcessTree(pid: number): Promise<void> {
+  if (process.platform === 'win32') {
+    await new Promise<void>((resolve) => {
+      const proc = Bun.spawn({
+        cmd: ['taskkill', '/PID', String(pid), '/T', '/F'],
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+      void proc.exited.then(() => resolve());
+    });
+    return;
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+}
+
+function liveServiceCommand(): string {
+  return `bun -e "console.log('hello-svc'); setInterval(() => {}, 1000)"`;
+}
+
+const SIGNING_SECRET = 'agent-test-secret';
+const DEVICE_ID = 'dev_test';
+
+let jtiCounter = 0;
+
+async function makeTicket(
+  action: TokenAction,
+  overrides: { deviceId?: string; secret?: string; exp?: number } = {},
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  jtiCounter += 1;
+  return signTicket(
+    {
+      jti: `jti_${Date.now()}_${jtiCounter}`,
+      deviceId: overrides.deviceId ?? DEVICE_ID,
+      tokenId: 'tok_test',
+      action,
+      iat: now - 5,
+      exp: overrides.exp ?? now + 60,
+    },
+    overrides.secret ?? SIGNING_SECRET,
+  );
+}
+
+function createTestApp() {
+  return createAgentApp({
+    deviceId: DEVICE_ID,
+    signingSecret: SIGNING_SECRET,
+    profile: 'standard',
+    port: 8788,
+  });
+}
+
+describe('collector', () => {
+  test('collects metrics without throwing', async () => {
+    const metrics = await collectMetrics(0);
+    expect(metrics.cpuPercent).toBeGreaterThanOrEqual(0);
+    expect(metrics.cpuPercent).toBeLessThanOrEqual(100);
+    expect(metrics.memoryTotalBytes).toBeGreaterThan(0);
+    expect(metrics.memoryUsedBytes).toBeGreaterThanOrEqual(0);
+    expect(metrics.memoryPercent).toBeGreaterThanOrEqual(0);
+    expect(metrics.memoryPercent).toBeLessThanOrEqual(100);
+    expect(Array.isArray(metrics.disks)).toBe(true);
+    expect(typeof metrics.collectedAt).toBe('string');
+  });
+
+  test('detects runtime capabilities', () => {
+    const capabilities = getCapabilities();
+    expect(Array.isArray(capabilities)).toBe(true);
+    expect(capabilities.length).toBeGreaterThan(0);
+    for (const capability of capabilities) {
+      expect(typeof capability.name).toBe('string');
+      expect(typeof capability.available).toBe('boolean');
+    }
+  });
+
+  test('lists ports and access endpoints without throwing', () => {
+    const ports = listListeningPorts();
+    expect(Array.isArray(ports)).toBe(true);
+    for (const port of ports) {
+      expect(port.port).toBeGreaterThan(0);
+      expect(port.port).toBeLessThanOrEqual(65535);
+    }
+    const endpoints = detectAccessEndpoints({ port: 8788 });
+    expect(Array.isArray(endpoints)).toBe(true);
+    expect(endpoints.some((endpoint) => endpoint.label === 'local')).toBe(true);
+  });
+
+  test('parses windows netstat output', () => {
+    const output = [
+      '  Proto  Local Address          Foreign Address        State           PID',
+      '  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1234',
+      '  TCP    127.0.0.1:3000         0.0.0.0:0              LISTENING       5678',
+      '  TCP    10.0.0.5:5000          10.0.0.9:443           ESTABLISHED     9999',
+    ].join('\r\n');
+    const ports = parseWindowsNetstatOutput(output);
+    expect(ports.map((entry) => entry.port)).toEqual([135, 3000]);
+    expect(ports[1]?.pid).toBe(5678);
+  });
+
+  test('parses ss output', () => {
+    const output = [
+      'Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process',
+      'tcp   LISTEN 0      128    0.0.0.0:22         0.0.0.0:*     users:(("sshd",pid=123,fd=3))',
+      'udp   UNCONN 0      0      0.0.0.0:68         0.0.0.0:*     users:(("dhclient",pid=456,fd=6))',
+    ].join('\n');
+    const ports = parseSsOutput(output);
+    expect(ports.map((entry) => entry.port)).toEqual([22, 68]);
+    const tcp = ports.find((entry) => entry.port === 22);
+    expect(tcp?.processName).toBe('sshd');
+    expect(tcp?.pid).toBe(123);
+  });
+
+  test('parses nvidia-smi output for multiple GPUs', () => {
+    const output = [
+      '0, NVIDIA GeForce RTX 3090, 24576, 1024, 23552, 15, 48',
+      '1, NVIDIA A100-SXM4-40GB, 40960, 20000, 20960, 87, 62',
+    ].join('\n');
+    const gpus = parseNvidiaSmiOutput(output);
+    expect(gpus).toHaveLength(2);
+    expect(gpus[0]).toEqual({
+      index: 0,
+      name: 'NVIDIA GeForce RTX 3090',
+      memoryTotalMb: 24576,
+      memoryUsedMb: 1024,
+      memoryFreeMb: 23552,
+      utilizationPercent: 15,
+      temperatureC: 48,
+    });
+    expect(gpus[1]?.index).toBe(1);
+    expect(gpus[1]?.name).toBe('NVIDIA A100-SXM4-40GB');
+    expect(gpus[1]?.utilizationPercent).toBe(87);
+    expect(gpus[1]?.temperatureC).toBe(62);
+  });
+
+  test('parses empty nvidia-smi output', () => {
+    expect(parseNvidiaSmiOutput('')).toEqual([]);
+    expect(parseNvidiaSmiOutput('  \n \r\n')).toEqual([]);
+  });
+
+  test('tolerates N/A fields in nvidia-smi output', () => {
+    const output = [
+      '0, NVIDIA GeForce GTX 1050, 4096, [N/A], [N/A], [N/A], [N/A]',
+      '1, NVIDIA T4, [N/A], 0, [N/A], 0, 30',
+    ].join('\n');
+    const gpus = parseNvidiaSmiOutput(output);
+    expect(gpus).toHaveLength(1);
+    expect(gpus[0]).toEqual({
+      index: 0,
+      name: 'NVIDIA GeForce GTX 1050',
+      memoryTotalMb: 4096,
+      memoryUsedMb: 0,
+      memoryFreeMb: 0,
+    });
+    expect(gpus[0]?.utilizationPercent).toBeUndefined();
+    expect(gpus[0]?.temperatureC).toBeUndefined();
+  });
+});
+
+describe('agent direct API', () => {
+  test('health endpoint is unauthenticated', async () => {
+    const app = createTestApp();
+    const response = await app.request('/health');
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      ok: boolean;
+      deviceId: string;
+      profile: string;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.deviceId).toBe(DEVICE_ID);
+    expect(body.profile).toBe('standard');
+  });
+
+  test('accepts a valid read ticket for /info', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read');
+    const response = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { deviceId: string };
+    expect(body.deviceId).toBe(DEVICE_ID);
+  });
+
+  test('accepts a valid read ticket for /ports', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read');
+    const response = await app.request('/ports', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { ports: unknown[] };
+    expect(Array.isArray(body.ports)).toBe(true);
+  });
+
+  test('rejects requests without a ticket', async () => {
+    const app = createTestApp();
+    const response = await app.request('/info');
+    expect(response.status).toBe(401);
+  });
+
+  test('rejects an expired ticket', async () => {
+    const app = createTestApp();
+    const now = Math.floor(Date.now() / 1000);
+    const ticket = await makeTicket('read', { exp: now - 30 });
+    const response = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(response.status).toBe(401);
+    const body = (await response.json()) as { error: string };
+    expect(body.error.toLowerCase()).toContain('expired');
+  });
+
+  test('rejects a ticket with a wrong signature', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read', { secret: 'wrong-secret' });
+    const response = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(response.status).toBe(401);
+    const body = (await response.json()) as { error: string };
+    expect(body.error.toLowerCase()).toContain('signature');
+  });
+
+  test('rejects a ticket for another device', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read', { deviceId: 'dev_other' });
+    const response = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(response.status).toBe(403);
+    const body = (await response.json()) as { error: string };
+    expect(body.error.toLowerCase()).toContain('device');
+  });
+
+  test('rejects a ticket with insufficient action', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('deploy');
+    const response = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(response.status).toBe(403);
+  });
+
+  test('detects ticket replay', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read');
+    const first = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(first.status).toBe(200);
+    const second = await app.request('/info', {
+      headers: { 'X-Tarmac-Ticket': ticket },
+    });
+    expect(second.status).toBe(409);
+  });
+
+  test('exec injects environment variables', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('exec');
+    const command =
+      process.platform === 'win32'
+        ? 'Write-Output $env:TARMAC_TEST_SECRET'
+        : 'printf "%s" "$TARMAC_TEST_SECRET"';
+    const response = await app.request('/exec', {
+      method: 'POST',
+      headers: {
+        'X-Tarmac-Ticket': ticket,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        command,
+        timeoutSeconds: 30,
+        env: { TARMAC_TEST_SECRET: 'injected-secret-value' },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+      durationMs: number;
+    };
+    expect(body.exitCode).toBe(0);
+    expect(body.stdout).toContain('injected-secret-value');
+    expect(typeof body.durationMs).toBe('number');
+  });
+
+  test('exec rejects a read-only ticket', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read');
+    const response = await app.request('/exec', {
+      method: 'POST',
+      headers: {
+        'X-Tarmac-Ticket': ticket,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ command: 'echo hi' }),
+    });
+    expect(response.status).toBe(403);
+  });
+
+  test('fs/push writes a decoded file through a valid ticket', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('fs');
+    const directory = await mkdtemp(join(tmpdir(), 'tarmac-fs-push-'));
+    const remotePath = join(directory, 'nested', 'payload.txt');
+    try {
+      const content = 'hello-tarmac-fs-push';
+      const response = await app.request('/fs/push', {
+        method: 'POST',
+        headers: {
+          'X-Tarmac-Ticket': ticket,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          remotePath,
+          contentBase64: Buffer.from(content, 'utf8').toString('base64'),
+        }),
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        ok: boolean;
+        remotePath: string;
+        bytesWritten: number;
+      };
+      expect(body.ok).toBe(true);
+      expect(body.remotePath).toBe(remotePath);
+      expect(body.bytesWritten).toBe(Buffer.byteLength(content));
+      expect(await readFile(remotePath, 'utf8')).toBe(content);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('fs/push rejects a read-only ticket', async () => {
+    const app = createTestApp();
+    const ticket = await makeTicket('read');
+    const response = await app.request('/fs/push', {
+      method: 'POST',
+      headers: {
+        'X-Tarmac-Ticket': ticket,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ remotePath: 'x', contentBase64: '' }),
+    });
+    expect(response.status).toBe(403);
+  });
+});
+
+describe('ServiceSupervisor', () => {
+  test('deploys a live process and captures stdout logs', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-supervisor-'));
+    const supervisor = new ServiceSupervisor({ stateDir, baseBackoffMs: 100 });
+    try {
+      const snapshot = await supervisor.deploy({
+        name: 'svc-hello',
+        runner: 'process',
+        command: liveServiceCommand(),
+        ports: [],
+        env: {},
+        autoRecover: false,
+        maxRestarts: 0,
+        alertOnDown: false,
+        healthCheck: {
+          type: 'process',
+          intervalSeconds: 5,
+          timeoutSeconds: 5,
+          failureThreshold: 3,
+        },
+      });
+      expect(snapshot.name).toBe('svc-hello');
+      expect(typeof snapshot.pid).toBe('number');
+      expect(snapshot.pid).toBeGreaterThan(0);
+
+      const captured = await waitFor(async () => {
+        const logs = await supervisor.getLogs('svc-hello', 50);
+        return logs.text.includes('hello-svc');
+      });
+      expect(captured).toBe(true);
+    } finally {
+      await supervisor.shutdown();
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test('auto-recovers a crashed process with short backoff', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-supervisor-'));
+    const events: ServiceSupervisorEvent[] = [];
+    const supervisor = new ServiceSupervisor({
+      stateDir,
+      baseBackoffMs: 100,
+      onEvent: (event) => {
+        events.push(event);
+      },
+    });
+    try {
+      await supervisor.deploy({
+        name: 'svc-recover',
+        runner: 'process',
+        command: liveServiceCommand(),
+        ports: [],
+        env: {},
+        autoRecover: true,
+        maxRestarts: 5,
+        alertOnDown: true,
+        healthCheck: {
+          type: 'process',
+          intervalSeconds: 5,
+          timeoutSeconds: 5,
+          failureThreshold: 3,
+        },
+      });
+
+      await waitFor(async () => {
+        const logs = await supervisor.getLogs('svc-recover', 50);
+        return logs.text.includes('hello-svc');
+      });
+
+      const first = supervisor.listSnapshots().find((entry) => entry.name === 'svc-recover');
+      expect(first?.pid).toBeDefined();
+      await killProcessTree(first!.pid!);
+
+      const restarted = await waitFor(() => {
+        const current = supervisor
+          .listSnapshots()
+          .find((entry) => entry.name === 'svc-recover');
+        return (
+          current !== undefined &&
+          current.restartCount >= 1 &&
+          current.pid !== undefined &&
+          current.pid !== first!.pid
+        );
+      }, 15_000);
+      expect(restarted).toBe(true);
+
+      const recovered = await waitFor(
+        () => events.some((event) => event.type === 'service.recovered'),
+        10_000,
+      );
+      expect(recovered).toBe(true);
+    } finally {
+      await supervisor.shutdown();
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test('emits service.down without restarting when autoRecover is false', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-supervisor-'));
+    const events: ServiceSupervisorEvent[] = [];
+    const supervisor = new ServiceSupervisor({
+      stateDir,
+      baseBackoffMs: 100,
+      onEvent: (event) => {
+        events.push(event);
+      },
+    });
+    try {
+      await supervisor.deploy({
+        name: 'svc-crash',
+        runner: 'process',
+        command: `bun -e "console.log('bye-svc')"`,
+        ports: [],
+        env: {},
+        autoRecover: false,
+        maxRestarts: 0,
+        alertOnDown: true,
+        healthCheck: {
+          type: 'process',
+          intervalSeconds: 5,
+          timeoutSeconds: 5,
+          failureThreshold: 3,
+        },
+      });
+
+      const gotDown = await waitFor(
+        () => events.some((event) => event.type === 'service.down'),
+        15_000,
+      );
+      expect(gotDown).toBe(true);
+      expect(events.some((event) => event.type === 'service.recovered')).toBe(false);
+
+      const snapshot = supervisor.listSnapshots().find((entry) => entry.name === 'svc-crash');
+      expect(snapshot?.restartCount).toBe(0);
+      expect(await supervisor.action('svc-crash', 'stop')).toBeDefined();
+    } finally {
+      await supervisor.shutdown();
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('TaskScheduler', () => {
+  function cronCommand(): string {
+    return process.platform === 'win32' ? "Write-Output 'cron-ok'" : "printf 'cron-ok'";
+  }
+
+  test('runs a matching cron task and reports completion once per minute', async () => {
+    const reports: ReportTaskRunRequest[] = [];
+    const scheduler = new TaskScheduler({
+      onRunComplete: async (report) => {
+        reports.push(report);
+      },
+    });
+
+    const task: ScheduledTaskSpec = {
+      id: 'tsk_cron',
+      name: 'cron-test',
+      command: cronCommand(),
+      scheduleCron: '30 12 * * *',
+      timeoutSeconds: 30,
+      enabled: true,
+    };
+    scheduler.syncTasks([task]);
+
+    const when = new Date(2024, 0, 1, 12, 30, 0);
+    try {
+      await scheduler.tick(when);
+      expect(reports.length).toBe(1);
+      const report = reports[0]!;
+      expect(report.taskId).toBe('tsk_cron');
+      expect(report.trigger).toBe('cron');
+      expect(report.status).toBe('success');
+      expect(report.exitCode).toBe(0);
+      expect(report.stdout).toContain('cron-ok');
+      expect(report.durationMs).toBeGreaterThanOrEqual(0);
+
+      await scheduler.tick(when);
+      expect(reports.length).toBe(1);
+    } finally {
+      scheduler.stop();
+    }
+  });
+
+  test('skips tasks that do not match the current minute', async () => {
+    const reports: ReportTaskRunRequest[] = [];
+    const scheduler = new TaskScheduler({
+      onRunComplete: async (report) => {
+        reports.push(report);
+      },
+    });
+    scheduler.syncTasks([
+      {
+        id: 'tsk_off',
+        command: cronCommand(),
+        scheduleCron: '30 12 * * *',
+        timeoutSeconds: 30,
+        enabled: true,
+      },
+    ]);
+
+    try {
+      await scheduler.tick(new Date(2024, 0, 1, 12, 31, 0));
+      expect(reports.length).toBe(0);
+    } finally {
+      scheduler.stop();
+    }
+  });
+});

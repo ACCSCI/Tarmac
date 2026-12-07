@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-apron: #111316;
+  --bg-sidebar: #14171c;
+  --bg-panel: #171a1f;
+  --bg-panel-elevated: #1d2128;
+  --bg-input: #111316;
+  --bg-track: #232830;
+  --border-hairline: #262b33;
+  --border-strong: #353c47;
+  --ink-primary: #eceff4;
+  --ink-secondary: #a3adbc;
+  --ink-muted: #6e7787;
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-ink: #111316;
+  --accent-soft: rgba(245, 158, 11, 0.14);
+  --accent-text: #fde68a;
+  --grid-line: rgba(255, 255, 255, 0.03);
+  --ok-text: #6ee7b7;
+  --danger-text: #fca5a5;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-apron: #f4f6f8;
+  --bg-sidebar: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-panel-elevated: #f0f2f5;
+  --bg-input: #ffffff;
+  --bg-track: #e5e8ee;
+  --border-hairline: #e2e6ec;
+  --border-strong: #cbd2dc;
+  --ink-primary: #111827;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --accent: #d97706;
+  --accent-hover: #b45309;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(217, 119, 6, 0.12);
+  --accent-text: #92400e;
+  --grid-line: rgba(15, 23, 42, 0.045);
+  --ok-text: #059669;
+  --danger-text: #dc2626;
+}
+
+@layer base {
+  body {
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: var(--bg-apron);
+    color: var(--ink-primary);
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.apron-grid {
+  background-image:
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}

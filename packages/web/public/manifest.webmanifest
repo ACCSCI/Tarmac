@@ -1,0 +1,19 @@
+{
+  "name": "Tarmac Control Plane",
+  "short_name": "Tarmac",
+  "description": "Agent-first multi-device fleet, service, secrets & automation control plane",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#111316",
+  "theme_color": "#111316",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

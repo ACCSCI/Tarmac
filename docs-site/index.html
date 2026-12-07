@@ -1,0 +1,1014 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tarmac — The Runway for Your Fleet & AI Agents</title>
+    <meta
+      name="description"
+      content="Agent-first multi-device control plane, encrypted vault, local self-healing supervisor, and direct-first CLI/MCP. Deploy on Cloudflare Workers or any VPS."
+    />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root,
+      [data-theme='dark'] {
+        color-scheme: dark;
+        --bg: #0d1014;
+        --surface: #14181f;
+        --surface-2: #1a2029;
+        --border: #252c36;
+        --border-strong: #36404f;
+        --ink: #eef2f6;
+        --ink-2: #9ba6b7;
+        --ink-3: #687385;
+        --accent: #f59e0b;
+        --accent-hover: #fbbf24;
+        --accent-ink: #0d1014;
+        --accent-soft: rgba(245, 158, 11, 0.13);
+        --ok: #10b981;
+        --ok-soft: rgba(16, 185, 129, 0.12);
+        --grid: rgba(255, 255, 255, 0.03);
+        --glow: radial-gradient(600px circle at 50% 0%, rgba(245, 158, 11, 0.09), transparent 70%);
+      }
+
+      [data-theme='light'] {
+        color-scheme: light;
+        --bg: #f5f7fa;
+        --surface: #ffffff;
+        --surface-2: #edf1f6;
+        --border: #dfe4ec;
+        --border-strong: #c4cdd9;
+        --ink: #111827;
+        --ink-2: #475569;
+        --ink-3: #64748b;
+        --accent: #d97706;
+        --accent-hover: #b45309;
+        --accent-ink: #ffffff;
+        --accent-soft: rgba(217, 119, 6, 0.1);
+        --ok: #059669;
+        --ok-soft: rgba(5, 150, 105, 0.1);
+        --grid: rgba(15, 23, 42, 0.04);
+        --glow: radial-gradient(600px circle at 50% 0%, rgba(217, 119, 6, 0.07), transparent 70%);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        line-height: 1.6;
+        transition: background 180ms ease, color 180ms ease;
+      }
+
+      code,
+      pre,
+      .mono {
+        font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
+      }
+
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+
+      .backdrop {
+        background-image:
+          var(--glow),
+          linear-gradient(to right, var(--grid) 1px, transparent 1px),
+          linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+        background-size: 100% 100%, 36px 36px, 36px 36px;
+      }
+
+      .container {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* Top Navigation */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        backdrop-filter: blur(12px);
+        background: color-mix(in srgb, var(--bg) 82%, transparent);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 60px;
+        gap: 16px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .brand-mark {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        font-size: 13px;
+        color: var(--ink-2);
+      }
+
+      .nav-links a:hover {
+        color: var(--ink);
+      }
+
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        border-radius: 6px;
+        font-size: 13px;
+        font-weight: 500;
+        padding: 7px 12px;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--ink);
+        transition: all 140ms ease;
+      }
+
+      .btn:hover {
+        border-color: var(--border-strong);
+      }
+
+      .btn-primary {
+        background: var(--accent);
+        color: var(--accent-ink);
+        border-color: transparent;
+        font-weight: 600;
+      }
+
+      .btn-primary:hover {
+        background: var(--accent-hover);
+        border-color: transparent;
+      }
+
+      /* Hero */
+      .hero {
+        padding: 72px 0 56px;
+        display: grid;
+        grid-template-columns: 1.05fr 0.95fr;
+        gap: 40px;
+        align-items: center;
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .pulse-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--ok);
+        box-shadow: 0 0 0 3px var(--ok-soft);
+      }
+
+      h1 {
+        margin: 18px 0 14px;
+        font-size: clamp(32px, 4.3vw, 48px);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+      }
+
+      .lead {
+        margin: 0 0 24px;
+        font-size: 16px;
+        color: var(--ink-2);
+        max-width: 520px;
+      }
+
+      .hero-metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 28px;
+      }
+
+      .metric-pill {
+        border: 1px solid var(--border);
+        background: var(--surface);
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+
+      .metric-pill .val {
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .metric-pill .lbl {
+        font-size: 11px;
+        color: var(--ink-3);
+        margin-top: 2px;
+      }
+
+      /* Interactive Terminal */
+      .terminal {
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        background: #0b0e12;
+        color: #e2e8f0;
+        overflow: hidden;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      }
+
+      .term-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: #12161d;
+        border-bottom: 1px solid #222933;
+      }
+
+      .term-dots {
+        display: flex;
+        gap: 6px;
+      }
+
+      .term-dots span {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+
+      .term-tabs {
+        display: flex;
+        gap: 4px;
+        flex-wrap: wrap;
+        padding: 8px 10px;
+        background: #0f1319;
+        border-bottom: 1px solid #1e242d;
+      }
+
+      .term-tab {
+        border: 1px solid transparent;
+        background: transparent;
+        color: #8b95a5;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        padding: 4px 9px;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+
+      .term-tab.active {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(245, 158, 11, 0.35);
+        color: #fde68a;
+      }
+
+      .term-body {
+        padding: 16px;
+        font-size: 12px;
+        line-height: 1.65;
+        min-height: 270px;
+        overflow-x: auto;
+        white-space: pre;
+      }
+
+      .t-prompt {
+        color: #f59e0b;
+      }
+      .t-cmd {
+        color: #f8fafc;
+      }
+      .t-ok {
+        color: #34d399;
+      }
+      .t-dim {
+        color: #64748b;
+      }
+
+      /* Installer Card (Magpie-inspired, path-selectable) */
+      section {
+        padding: 48px 0;
+      }
+
+      .section-head {
+        margin-bottom: 24px;
+      }
+
+      .section-head h2 {
+        margin: 0 0 6px;
+        font-size: 24px;
+        letter-spacing: -0.02em;
+      }
+
+      .section-head p {
+        margin: 0;
+        color: var(--ink-2);
+        font-size: 14px;
+      }
+
+      .installer-card {
+        border: 1px solid var(--border-strong);
+        border-radius: 12px;
+        background: var(--surface);
+        padding: 24px;
+      }
+
+      .installer-controls {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 16px;
+        align-items: center;
+        margin-bottom: 16px;
+      }
+
+      .seg {
+        display: inline-flex;
+        padding: 3px;
+        border-radius: 8px;
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+      }
+
+      .seg button {
+        border: none;
+        background: transparent;
+        color: var(--ink-2);
+        font-size: 12px;
+        font-weight: 500;
+        padding: 6px 12px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .seg button.active {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+      }
+
+      .path-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .path-input {
+        flex: 1;
+        min-width: 200px;
+        padding: 8px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg);
+        color: var(--ink);
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 12px;
+      }
+
+      .preset-btn {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        padding: 5px 8px;
+        border-radius: 5px;
+        border: 1px solid var(--border);
+        background: var(--surface-2);
+        color: var(--ink-2);
+        cursor: pointer;
+      }
+
+      .preset-btn:hover {
+        color: var(--ink);
+        border-color: var(--border-strong);
+      }
+
+      .cmd-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        background: #0b0e12;
+        color: #f8fafc;
+        border: 1px solid #222933;
+        border-radius: 8px;
+        padding: 14px 16px;
+        font-size: 12.5px;
+        overflow-x: auto;
+      }
+
+      /* Architecture Diagram */
+      .arch-card {
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--surface);
+        padding: 24px;
+        overflow-x: auto;
+      }
+
+      /* Feature Grid */
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .card {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+        padding: 20px;
+      }
+
+      .card-tag {
+        display: inline-block;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 4px;
+        background: var(--accent-soft);
+        color: var(--accent);
+        margin-bottom: 10px;
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 15px;
+      }
+
+      .card p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--ink-2);
+      }
+
+      /* Comparison Table */
+      .table-wrap {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+        overflow-x: auto;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+
+      th,
+      td {
+        padding: 12px 16px;
+        text-align: left;
+        border-bottom: 1px solid var(--border);
+      }
+
+      th {
+        background: var(--surface-2);
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 11px;
+        color: var(--ink-2);
+        text-transform: uppercase;
+      }
+
+      tr:last-child td {
+        border-bottom: none;
+      }
+
+      .yes {
+        color: var(--ok);
+        font-weight: 600;
+      }
+
+      footer {
+        border-top: 1px solid var(--border);
+        padding: 28px 0 44px;
+        font-size: 12px;
+        color: var(--ink-3);
+      }
+
+      .footer-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      @media (max-width: 900px) {
+        .hero {
+          grid-template-columns: 1fr;
+          padding-top: 40px;
+        }
+        .grid-3 {
+          grid-template-columns: 1fr;
+        }
+        .hero-metrics {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .installer-controls {
+          grid-template-columns: 1fr;
+        }
+        .nav-links {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body class="backdrop">
+    <header>
+      <div class="container nav">
+        <a href="#" class="brand">
+          <img src="./icon.svg" alt="Tarmac" class="brand-mark" />
+          <span>TARMAC</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#install" data-i18n="navInstall">Install</a>
+          <a href="#architecture" data-i18n="navArch">Architecture</a>
+          <a href="#features" data-i18n="navFeat">Capabilities</a>
+          <a href="#compare" data-i18n="navCompare">Compare</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="btn mono" id="langBtn" type="button">EN</button>
+          <button class="btn" id="themeBtn" type="button">☀</button>
+          <a
+            class="btn btn-primary"
+            href="https://github.com/ACCSCI/Tarmac"
+            target="_blank"
+            rel="noreferrer"
+            >GitHub ↗</a
+          >
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- HERO -->
+      <section class="hero">
+        <div>
+          <span class="eyebrow">
+            <span class="pulse-dot"></span>
+            <span data-i18n="eyebrow">AGENT-FIRST FLEET CONTROL PLANE</span>
+          </span>
+          <h1 data-i18n="heroTitle">One runway for every machine you own — built for AI agents.</h1>
+          <p class="lead" data-i18n="heroLead">
+            Unify your Linux servers, Windows desktops, and GPU boxes under one ultra-light control plane. Humans inspect telemetry and approve access; AI agents deploy, read logs, inject secrets, and run tasks over a single CLI & MCP.
+          </p>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap">
+            <a href="#install" class="btn btn-primary" data-i18n="ctaInstall">One-Line Install</a>
+            <a
+              href="https://github.com/ACCSCI/Tarmac#readme"
+              target="_blank"
+              rel="noreferrer"
+              class="btn"
+              data-i18n="ctaDocs"
+              >Deploy on Cloudflare Workers</a
+            >
+          </div>
+          <div class="hero-metrics">
+            <div class="metric-pill">
+              <div class="val mono">&lt; 2ms</div>
+              <div class="lbl" data-i18n="m1">Workers CPU</div>
+            </div>
+            <div class="metric-pill">
+              <div class="val mono">0 Relay</div>
+              <div class="lbl" data-i18n="m2">Direct Data Plane</div>
+            </div>
+            <div class="metric-pill">
+              <div class="val mono">AES-256</div>
+              <div class="lbl" data-i18n="m3">Encrypted Vault</div>
+            </div>
+            <div class="metric-pill">
+              <div class="val mono">14 Tools</div>
+              <div class="lbl" data-i18n="m4">Native MCP & CLI</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="terminal">
+          <div class="term-bar">
+            <div class="term-dots">
+              <span style="background: #ef4444"></span>
+              <span style="background: #f59e0b"></span>
+              <span style="background: #10b981"></span>
+            </div>
+            <span class="mono" style="font-size: 11px; color: #64748b">tarmac-cli · live preview</span>
+          </div>
+          <div class="term-tabs" id="termTabs">
+            <button class="term-tab active" data-demo="auth">01. auth</button>
+            <button class="term-tab" data-demo="deploy">02. deploy</button>
+            <button class="term-tab" data-demo="ssh">03. gpu ssh</button>
+            <button class="term-tab" data-demo="heal">04. self-heal</button>
+          </div>
+          <div class="term-body mono" id="termBody"></div>
+        </div>
+      </section>
+
+      <!-- PATH-SELECTABLE INSTALLER -->
+      <section id="install">
+        <div class="section-head">
+          <h2 data-i18n="installTitle">Pick a directory. Install in one command.</h2>
+          <p data-i18n="installSub">
+            Inspired by Magpie’s zero-friction installer: choose where Tarmac lives on your machine, compile single binaries for CLI & Agent, and sign in via browser approval.
+          </p>
+        </div>
+
+        <div class="installer-card">
+          <div class="installer-controls">
+            <div class="seg" id="osSeg">
+              <button type="button" class="active" data-os="unix">macOS / Linux</button>
+              <button type="button" data-os="win">Windows (PowerShell)</button>
+            </div>
+            <div class="path-row">
+              <input id="installPath" class="path-input" value="~/.tarmac" aria-label="Install path" />
+              <div id="presets" style="display: flex; gap: 6px; flex-wrap: wrap"></div>
+            </div>
+          </div>
+          <div class="cmd-box mono">
+            <span id="installCmd"></span>
+            <button class="btn btn-primary" id="copyCmdBtn" type="button" style="shrink: 0">
+              Copy
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ARCHITECTURE -->
+      <section id="architecture">
+        <div class="section-head">
+          <h2 data-i18n="archTitle">Control plane in the cloud. Data plane direct.</h2>
+          <p data-i18n="archSub">
+            Tarmac never proxies logs, files, or builds through your control plane. Cloudflare Workers only verifies tokens and signs a 60-second HMAC ticket — then CLI talks straight to your device over Tailscale or public IP.
+          </p>
+        </div>
+        <div class="arch-card">
+          <svg viewBox="0 0 960 220" width="100%" style="max-width: 960px; display: block; margin: 0 auto">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981" />
+              </marker>
+            </defs>
+            <!-- Left Box: Human + AI -->
+            <rect x="20" y="55" width="210" height="110" rx="10" fill="var(--surface-2)" stroke="var(--border-strong)" />
+            <text x="125" y="92" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="600">Human &amp; AI Agents</text>
+            <text x="125" y="116" text-anchor="middle" fill="var(--ink-2)" font-size="11" font-family="IBM Plex Mono">PWA Dashboard / Email OTP</text>
+            <text x="125" y="136" text-anchor="middle" fill="#f59e0b" font-size="11" font-family="IBM Plex Mono">tarmac CLI · tarmac mcp</text>
+
+            <!-- Top Center: Control Plane -->
+            <rect x="345" y="16" width="270" height="90" rx="10" fill="var(--surface-2)" stroke="#f59e0b" stroke-width="1.4" />
+            <text x="480" y="45" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="600">Tarmac Core (Stateless)</text>
+            <text x="480" y="67" text-anchor="middle" fill="var(--ink-2)" font-size="11" font-family="IBM Plex Mono">CF Workers + D1 + CF Email</text>
+            <text x="480" y="87" text-anchor="middle" fill="var(--ink-3)" font-size="11" font-family="IBM Plex Mono">Auth · Vault · Audit · 60s Ticket</text>
+
+            <!-- Right Box: Fleet -->
+            <rect x="725" y="38" width="215" height="145" rx="10" fill="var(--surface-2)" stroke="#10b981" stroke-width="1.4" />
+            <text x="832" y="68" text-anchor="middle" fill="var(--ink)" font-size="14" font-weight="600">Your Device Fleet</text>
+            <text x="832" y="92" text-anchor="middle" fill="var(--ink-2)" font-size="11" font-family="IBM Plex Mono">Linux · Windows · GPU</text>
+            <text x="832" y="114" text-anchor="middle" fill="var(--ink-3)" font-size="11" font-family="IBM Plex Mono">Docker / Compose / Process</text>
+            <text x="832" y="134" text-anchor="middle" fill="var(--ink-3)" font-size="11" font-family="IBM Plex Mono">systemd / WinService / Cron</text>
+            <text x="832" y="156" text-anchor="middle" fill="#10b981" font-size="11" font-family="IBM Plex Mono">Local Self-Healing &amp; GPU</text>
+
+            <!-- Arrows -->
+            <path d="M 230 82 L 340 62" stroke="#f59e0b" stroke-width="1.6" fill="none" marker-end="url(#arrow)" />
+            <text x="284" y="56" text-anchor="middle" fill="#f59e0b" font-size="10" font-family="IBM Plex Mono">1. Issue Ticket</text>
+
+            <path d="M 725 65 L 620 65" stroke="var(--ink-3)" stroke-width="1.3" stroke-dasharray="5 4" fill="none" marker-end="url(#arrow)" />
+            <text x="673" y="53" text-anchor="middle" fill="var(--ink-3)" font-size="10" font-family="IBM Plex Mono">Low-freq Heartbeat</text>
+
+            <path d="M 230 142 Q 480 205 720 142" stroke="#10b981" stroke-width="2" fill="none" marker-end="url(#arrowGreen)" />
+            <text x="480" y="195" text-anchor="middle" fill="#10b981" font-size="11" font-family="IBM Plex Mono" font-weight="600">2. Direct over Tailscale / Public IP (deploy · logs · fs push · exec · ssh)</text>
+          </svg>
+        </div>
+      </section>
+
+      <!-- FEATURES -->
+      <section id="features">
+        <div class="section-head">
+          <h2 data-i18n="featTitle">Engineered for real multi-service fleets</h2>
+          <p data-i18n="featSub">Every annoying detail of running mixed servers and desktops — solved cleanly.</p>
+        </div>
+        <div class="grid-3" id="featureGrid"></div>
+      </section>
+
+      <!-- COMPARISON -->
+      <section id="compare">
+        <div class="section-head">
+          <h2 data-i18n="compTitle">Why Tarmac?</h2>
+          <p data-i18n="compSub">Built from day one for AI agents and heterogeneous devices — not just Linux Docker hosts.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="cColFeature">Capability</th>
+                <th>Tarmac</th>
+                <th>Coolify / Dokploy</th>
+                <th>Komodo</th>
+                <th>Raw SSH</th>
+              </tr>
+            </thead>
+            <tbody id="compareBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="container footer-row">
+        <div>
+          <strong class="mono">TARMAC</strong> · <span data-i18n="footerTag">Open-source Agent-first Fleet Control Plane</span>
+        </div>
+        <div style="display: flex; gap: 16px">
+          <a href="https://github.com/ACCSCI/Tarmac" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="./install.sh">install.sh</a>
+          <a href="./install.ps1">install.ps1</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const I18N = {
+        zh: {
+          navInstall: '一键安装',
+          navArch: '架构',
+          navFeat: '核心能力',
+          navCompare: '对比',
+          eyebrow: 'AGENT 时代的统一设备控制面',
+          heroTitle: '为你的每一台设备与 AI Agent 打造的统一停机坪。',
+          heroLead:
+            '把 Linux 服务器、Windows 台式机与 GPU 算力机纳入同一个极轻控制面。人类看仪表盘与一键批准授权，AI 通过单一 CLI 与 MCP 跨机部署、排错、注入密钥与跑任务。',
+          ctaInstall: '选路径一键安装',
+          ctaDocs: '部署到 Cloudflare Workers',
+          m1: 'Workers CPU 耗时',
+          m2: '点对点直连零中转',
+          m3: '内置加密密码本',
+          m4: '原生 MCP 与 CLI',
+          installTitle: '选个位置，一行命令直接装好。',
+          installSub:
+            '借鉴 Magpie 的零摩擦安装体验：自定义安装目录，自动编译单二进制 tarmac CLI 与 Agent，随后通过浏览器一键批准登录（像 cf auth login 一样）。',
+          archTitle: '控制面轻驻云端，数据面点对点直连。',
+          archSub:
+            '控制面永不中转日志、大文件或长构建。Cloudflare Workers 仅负责鉴权并签发 60 秒短期 HMAC Ticket，CLI 随后经 Tailscale 或公网 IP 直连目标设备。',
+          featTitle: '专为真实多机多服务场景打磨',
+          featSub: '解决个人与小团队跨设备部署、排错、密钥与告警的每一个高频痛点。',
+          compTitle: '为什么选择 Tarmac？',
+          compSub: '从第一行代码就为 AI Agent 与异构设备设计，而不只是 Linux Docker 面板。',
+          cColFeature: '核心能力',
+          footerTag: '开源 · 面向 AI Agent 的多设备运维与入口面板',
+          features: [
+            ['CROSS-PLATFORM', 'Docker 与非 Docker 一视同仁', '统一管理 process（Python/Node/Bun/Go/.exe）、docker、compose、systemd、winservice，Linux 服务器与 Windows 台式机无缝纳管。'],
+            ['DEVICE FLOW', '浏览器一键批准授权', '运行 tarmac auth login 自动弹出浏览器核对码确认页，点一下「批准」即可下发 Full Admin 或 Scoped 令牌，无需复制粘贴。'],
+            ['AES-256-GCM', '双模式加密密码本', '支持直读明文与 --secret-ref 无明文注入执行两种模式；密钥只在控制面与目标进程间流转，全程写入审计日志。'],
+            ['SELF-HEALING', '游戏画质分级 & 本地自愈', '按设备独立切换 eco / standard / full 档位与离线告警；按服务独立开关健康检查、指数退避自动重启与 Cloudflare Email 告警。'],
+            ['GPU & SSH', '算力机显存采集 & 一键 SSH', '自动采集 NVIDIA GPU 显存余量与利用率，让 AI 自动挑卡派活；支持 tarmac ssh 自动拉取临时私钥直连任意算力机。'],
+            ['EDGE NATIVE', 'Cloudflare 免费额度即可跑', '纯无状态 Workers + D1 + Cron + Cloudflare Email + PWA 手机/桌面安装，同时支持单进程 Bun + SQLite 部署到 1C512M 低配 VPS。'],
+          ],
+          compare: [
+            ['Linux + Windows + 非 Docker 进程', '✓ 原生全支持', '仅 Linux Docker', 'Linux Docker 为主', '手动'],
+            ['部署到 Cloudflare Workers（零服务器）', '✓ 原生支持', '✗ 需 2~4GB VPS', '✗ 需 MongoDB VPS', '—'],
+            ['AI 统一 CLI + 原生 14 工具 MCP', '✓ 内置', '部分支持', '社区插件', '✗ 无'],
+            ['浏览器 Device Flow 授权 + Scoped Token', '✓ 内置', '✗ 静态 API Key', '✗ 静态 API Key', '✗ 裸私钥'],
+            ['加密密码本（直读 + 无明文注入双模式）', '✓ 内置', '仅环境变量', '仅变量', '✗ 明文文件'],
+            ['独立设备离线告警 & 服务本地自愈开关', '✓ 内置', '有限', '有限', '✗ 无'],
+          ],
+        },
+        en: {
+          navInstall: 'Install',
+          navArch: 'Architecture',
+          navFeat: 'Capabilities',
+          navCompare: 'Compare',
+          eyebrow: 'AGENT-FIRST FLEET CONTROL PLANE',
+          heroTitle: 'One runway for every machine you own — built for AI agents.',
+          heroLead:
+            'Unify your Linux servers, Windows desktops, and GPU boxes under one ultra-light control plane. Humans inspect telemetry and approve access; AI agents deploy, read logs, inject secrets, and run tasks over a single CLI & MCP.',
+          ctaInstall: 'One-Line Install',
+          ctaDocs: 'Deploy on Cloudflare Workers',
+          m1: 'Workers CPU',
+          m2: 'Direct Data Plane',
+          m3: 'Encrypted Vault',
+          m4: 'Native MCP & CLI',
+          installTitle: 'Pick a directory. Install in one command.',
+          installSub:
+            'Inspired by Magpie’s zero-friction installer: choose where Tarmac lives, compile single binaries for CLI & Agent, and sign in via browser approval just like cf auth login.',
+          archTitle: 'Control plane in the cloud. Data plane direct.',
+          archSub:
+            'Tarmac never proxies logs, files, or builds through your control plane. Cloudflare Workers verifies tokens and signs a 60s HMAC ticket — then CLI talks straight to your device over Tailscale or public IP.',
+          featTitle: 'Engineered for real multi-service fleets',
+          featSub: 'Every painful detail of running mixed servers and desktops — solved cleanly.',
+          compTitle: 'Why Tarmac?',
+          compSub: 'Built from day one for AI agents and heterogeneous devices — not just Linux Docker hosts.',
+          cColFeature: 'Capability',
+          footerTag: 'Open-source Agent-first Fleet Control Plane',
+          features: [
+            ['CROSS-PLATFORM', 'Docker & Non-Docker Unified', 'Manage process (Python/Node/Bun/Go/.exe), docker, compose, systemd, and winservice uniformly across Linux servers and Windows desktops.'],
+            ['DEVICE FLOW', 'Browser Approval Like cf cli', 'Run tarmac auth login to open a verification code approval page. Click Approve for Full Admin or Scoped access — zero copy-pasting tokens.'],
+            ['AES-256-GCM', 'Dual-Mode Encrypted Vault', 'Supports both direct secret reads and zero-plaintext --secret-ref runtime injection, with every access captured in the audit trail.'],
+            ['SELF-HEALING', 'Adaptive Profiles & Auto-Recover', 'Per-device eco / standard / full telemetry profiles & sleep-aware offline alerts; per-service health checks, backoff restarts, and Cloudflare Email alerts.'],
+            ['GPU & SSH', 'GPU VRAM Telemetry & tarmac ssh', 'Collects NVIDIA GPU VRAM/utilization so agents pick free cards automatically; tarmac ssh pulls ephemeral 0600 keys for direct compute access.'],
+            ['EDGE NATIVE', 'Runs Free on Cloudflare Workers', 'Stateless Workers + D1 + Cron + Cloudflare Email + installable PWA, or single-process Bun + SQLite on a 512MB VPS.'],
+          ],
+          compare: [
+            ['Linux + Windows + Non-Docker Processes', '✓ Native', 'Linux Docker only', 'Mostly Linux Docker', 'Manual'],
+            ['Deploy on Cloudflare Workers (Serverless)', '✓ Native', '✗ Needs 2–4GB VPS', '✗ Needs MongoDB', '—'],
+            ['Unified AI CLI + Native 14-Tool MCP', '✓ Built-in', 'Partial', 'Community', '✗ None'],
+            ['Browser Device Flow + Scoped Tokens', '✓ Built-in', '✗ Static API Keys', '✗ Static API Keys', '✗ Raw Keys'],
+            ['Encrypted Vault (Read + Inject-Only)', '✓ Built-in', 'Env vars only', 'Vars only', '✗ Plain files'],
+            ['Per-Service Local Self-Healing & Email Alerts', '✓ Built-in', 'Limited', 'Limited', '✗ None'],
+          ],
+        },
+      };
+
+      const DEMOS = {
+        auth: `<span class="t-prompt">$</span> <span class="t-cmd">tarmac auth login --url https://ops.example.com</span>
+
+  Verification Code : <span class="t-prompt">K4RT-4GJ6</span>
+  Open in browser   : https://ops.example.com/authorize?code=K4RT-4GJ6
+  <span class="t-dim">Waiting for approval in browser...</span>
+
+<span class="t-ok">✓ Authorized by owner@example.com! Saved credentials to ~/.tarmac/config.json</span>`,
+        deploy: `<span class="t-prompt">$</span> <span class="t-cmd">tarmac services deploy --device vps-hk --name api \\
+    --runner process --cmd "python3 app.py" \\
+    --port auto --secret-ref prod/db --auto-recover true --json</span>
+
+<span class="t-dim">// 1. Core allocates free port :8001 &amp; signs 60s Ticket (1.4ms CPU)</span>
+<span class="t-dim">// 2. CLI connects directly to 100.64.0.12:8788 &amp; injects secrets</span>
+<span class="t-ok">{
+  "service": "api",
+  "runner": "process",
+  "port": 8001,
+  "autoRecover": true,
+  "healthStatus": "healthy"
+}</span>`,
+        ssh: `<span class="t-prompt">$</span> <span class="t-cmd">tarmac devices list --json | jq '.[] | {name, gpus: .metrics.gpus}'</span>
+<span class="t-ok">{ "name": "gpu-4090", "gpus": [{ "name": "RTX 4090", "memoryFreeMb": 22840 }] }</span>
+
+<span class="t-prompt">$</span> <span class="t-cmd">tarmac ssh gpu-4090 -- "nvidia-smi --query-gpu=name,utilization.gpu --format=csv,noheader"</span>
+<span class="t-dim">// Ephemeral 0600 key pulled from Vault → destroyed on exit</span>
+<span class="t-ok">NVIDIA GeForce RTX 4090, 4 %</span>`,
+        heal: `<span class="t-prompt">$</span> <span class="t-cmd">tarmac services logs vps-hk/api --tail 4</span>
+<span class="t-dim">[15:40:01] [tarmac-agent] process exited (code 137)</span>
+<span class="t-dim">[15:40:03] [tarmac-agent] autoRecover=true → restarting (attempt 1/5)</span>
+<span class="t-ok">[15:40:04] [tarmac-agent] healthCheck http://127.0.0.1:8001/health OK</span>
+<span class="t-ok">[15:40:04] [tarmac-core]  event service.recovered logged &amp; notified</span>`,
+      };
+
+      let locale = (localStorage.getItem('tarmac_site_lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en')) === 'zh' ? 'zh' : 'en';
+      let theme = localStorage.getItem('tarmac_site_theme') || 'dark';
+      let currentOs = 'unix';
+
+      const osPresets = {
+        unix: ['~/.tarmac', '/opt/tarmac', '~/tools/tarmac'],
+        win: ['%LOCALAPPDATA%\\Tarmac', 'C:\\Tarmac', 'D:\\Tools\\Tarmac'],
+      };
+
+      function applyTheme() {
+        document.documentElement.setAttribute('data-theme', theme);
+        document.getElementById('themeBtn').textContent = theme === 'dark' ? '☀' : '☾';
+      }
+
+      function renderInstallCmd() {
+        const dir = document.getElementById('installPath').value.trim() || (currentOs === 'unix' ? '~/.tarmac' : 'C:\\Tarmac');
+        const cmd =
+          currentOs === 'unix'
+            ? `curl -fsSL https://accsci.github.io/Tarmac/install.sh | bash -s -- --dir "${dir}"`
+            : `irm https://accsci.github.io/Tarmac/install.ps1 | iex  # or -InstallDir "${dir}"`;
+        document.getElementById('installCmd').textContent = cmd;
+      }
+
+      function renderPresets() {
+        const wrap = document.getElementById('presets');
+        wrap.innerHTML = '';
+        for (const p of osPresets[currentOs]) {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'preset-btn';
+          b.textContent = p;
+          b.onclick = () => {
+            document.getElementById('installPath').value = p;
+            renderInstallCmd();
+          };
+          wrap.appendChild(b);
+        }
+      }
+
+      function applyLang() {
+        const dict = I18N[locale];
+        document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en';
+        document.getElementById('langBtn').textContent = locale === 'zh' ? 'EN' : '中文';
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          const key = el.getAttribute('data-i18n');
+          if (dict[key]) el.textContent = dict[key];
+        });
+
+        const fg = document.getElementById('featureGrid');
+        fg.innerHTML = dict.features
+          .map(
+            ([tag, title, desc]) =>
+              `<div class="card"><span class="card-tag">${tag}</span><h3>${title}</h3><p>${desc}</p></div>`,
+          )
+          .join('');
+
+        const cb = document.getElementById('compareBody');
+        cb.innerHTML = dict.compare
+          .map(
+            (row) =>
+              `<tr><td>${row[0]}</td><td class="yes">${row[1]}</td><td>${row[2]}</td><td>${row[3]}</td><td>${row[4]}</td></tr>`,
+          )
+          .join('');
+      }
+
+      document.getElementById('langBtn').onclick = () => {
+        locale = locale === 'zh' ? 'en' : 'zh';
+        localStorage.setItem('tarmac_site_lang', locale);
+        applyLang();
+      };
+
+      document.getElementById('themeBtn').onclick = () => {
+        theme = theme === 'dark' ? 'light' : 'dark';
+        localStorage.setItem('tarmac_site_theme', theme);
+        applyTheme();
+      };
+
+      document.getElementById('osSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        currentOs = btn.dataset.os;
+        document.querySelectorAll('#osSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+        document.getElementById('installPath').value = osPresets[currentOs][0];
+        renderPresets();
+        renderInstallCmd();
+      });
+
+      document.getElementById('installPath').addEventListener('input', renderInstallCmd);
+
+      document.getElementById('copyCmdBtn').onclick = async () => {
+        const cmd = document.getElementById('installCmd').textContent;
+        await navigator.clipboard.writeText(cmd);
+        const btn = document.getElementById('copyCmdBtn');
+        btn.textContent = locale === 'zh' ? '已复制 ✓' : 'Copied ✓';
+        setTimeout(() => (btn.textContent = locale === 'zh' ? '复制' : 'Copy'), 1600);
+      };
+
+      document.getElementById('termTabs').addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        document.querySelectorAll('#termTabs button').forEach((b) => b.classList.toggle('active', b === btn));
+        document.getElementById('termBody').innerHTML = DEMOS[btn.dataset.demo];
+      });
+
+      applyTheme();
+      applyLang();
+      renderPresets();
+      renderInstallCmd();
+      document.getElementById('termBody').innerHTML = DEMOS.auth;
+    </script>
+  </body>
+</html>

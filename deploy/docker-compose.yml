@@ -1,0 +1,27 @@
+services:
+  tarmac-core:
+    image: oven/bun:1.4
+    container_name: tarmac-core
+    restart: unless-stopped
+    working_dir: /app
+    volumes:
+      - ..:/app
+      - tarmac_data:/data
+    ports:
+      - "8787:8787"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8787
+      - TARMAC_DB_PATH=/data/tarmac.db
+      - TARMAC_MASTER_KEY=${TARMAC_MASTER_KEY:?Set TARMAC_MASTER_KEY}
+      - TARMAC_ADMIN_TOKEN=${TARMAC_ADMIN_TOKEN:-}
+      - TARMAC_ALERT_EMAIL_TO=${TARMAC_ALERT_EMAIL_TO:-}
+      - TARMAC_EMAIL_FROM=${TARMAC_EMAIL_FROM:-}
+      - CF_ACCOUNT_ID=${CF_ACCOUNT_ID:-}
+      - CF_EMAIL_API_TOKEN=${CF_EMAIL_API_TOKEN:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - TARMAC_ALERT_WEBHOOK_URL=${TARMAC_ALERT_WEBHOOK_URL:-}
+    command: ["bun", "packages/core/src/server.ts"]
+
+volumes:
+  tarmac_data:

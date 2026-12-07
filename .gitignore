@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+build/
+bin/
+.wrangler/
+.bun-cache/
+
+# Local env & databases
+.env
+.env.local
+.dev.vars
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Scratch & temporary files
+scratch/
+*.log
+.DS_Store
+Thumbs.db
+wrangler.local.jsonc
+
