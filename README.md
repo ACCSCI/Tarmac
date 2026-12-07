@@ -7,7 +7,7 @@
 
 - **跨平台无差别纳管**：Linux 服务器、Windows 台式机、macOS 笔记本统一接入；支持 `process`（Python/Node/Bun/Go/`.exe`/Shell）、`docker`、`compose`、`systemd`、`winservice` 五种服务形态。
 - **控制面 / 数据面分离（Cloudflare 极致省 CPU）**：控制面纯无状态（Cloudflare Workers + D1 + Cron + CF Email，或单进程 Bun + SQLite）；AI 执行部署、拉日志、传文件、跑命令时，由控制面签发 60s 短期 HMAC Ticket，CLI **经公网 IP 或 Tailscale 直连目标设备 Agent**，零中转、不消耗 Workers CPU。
-- **游戏画质式性能分级 & 细粒度开关**：每台设备独立配置 `eco / standard / full` 档位与 `offline_alert`（区分 7x24 VPS 与可休眠台式机）；每个服务独立开关 `auto_recover`（本地自主健康检查 + 指数退避自动重启）与 `alert_on_down`。
+- **自适应性能档位 & 细粒度开关**：每台设备可按硬件配置独立切换 `eco / standard / full` 档位（低配小鸡也能轻松跑起来）与 `offline_alert`（区分 7x24 VPS 与可休眠台式机）；每个服务独立开关 `auto_recover`（本地自主健康检查 + 指数退避自动重启）与 `alert_on_down`。
 - **内置加密密码本（AES-256-GCM）**：支持 `secrets get` 直读与 `--secret-ref` 无明文注入执行双模式；支持 Full Admin Token 与细粒度 Scoped Token + 全量审计日志。
 - **AI-First 入口**：全量 `--json` 输出的 `tarmac` CLI + 原生 `tarmac mcp serve`（stdio JSON-RPC 2.0 MCP Server）。
 
