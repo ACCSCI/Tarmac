@@ -34,6 +34,9 @@ export function createBetterAuth(options: CreateBetterAuthOptions) {
     'http://127.0.0.1:5173',
     'http://localhost:8787',
     'http://127.0.0.1:8787',
+    'http://tauri.localhost',
+    'https://tauri.localhost',
+    'tauri://localhost',
   ];
   if (baseURL) {
     try {

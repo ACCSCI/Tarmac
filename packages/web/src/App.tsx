@@ -1,23 +1,30 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
+  BookOpen,
   Box,
   Clock,
+  Cloud,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
   Globe,
   KeyRound,
+  Laptop,
   Lock,
   LogOut,
   Mail,
+  Minus,
   Moon,
   Plus,
   RefreshCw,
   Server,
+  Settings,
   Shield,
+  Square,
   Sun,
   Terminal,
   Trash2,
@@ -48,10 +55,38 @@ import { MetricBar, StatusBadge, ToggleSwitch } from './components/Primitives.ts
 import { IssueTokenModal } from './components/IssueTokenModal.tsx';
 import { AddDeviceModal } from './components/AddDeviceModal.tsx';
 import { AuthorizeDeviceView } from './components/AuthorizeDeviceView.tsx';
+import { SpotlightTour } from './components/SpotlightTour.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
 import { createTarmacAuthClient } from './authClient.ts';
 import { getCopy, getInitialLocale, saveLocale, type Locale } from './i18n.ts';
+import {
+  clearCloudToken,
+  closeWindow,
+  getDesktopPlatform,
+  getKeepLocalAlive,
+  getLocalBackendStatus,
+  getSavedAppMode,
+  getSavedCloudToken,
+  getSavedCloudUrl,
+  guessDesktopPlatform,
+  isDesktopApp,
+  listenTrayModeSwitch,
+  minimizeWindow,
+  normalizeCloudUrl,
+  openExternalUrl,
+  saveAppMode,
+  saveCloudToken,
+  saveCloudUrl,
+  saveKeepLocalAlive,
+  startLocalBackend,
+  startWindowDragging,
+  stopLocalBackend,
+  toggleMaximizeWindow,
+  type AppMode,
+  type DesktopPlatform,
+} from './desktop.ts';
 
-type NavTab = 'overview' | 'devices' | 'services' | 'tasks' | 'vault' | 'tokens' | 'users' | 'alerts' | 'audit';
+type NavTab = 'overview' | 'devices' | 'services' | 'tasks' | 'vault' | 'tokens' | 'users' | 'alerts' | 'audit' | 'settings';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -60,9 +95,29 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function App() {
   const stored = useMemo(() => getStoredAuth(), []);
-  const [baseUrl, setBaseUrl] = useState(stored.baseUrl);
-  const [token, setToken] = useState(stored.token);
-  const [loginMode, setLoginMode] = useState<'email' | 'token'>('email');
+  const desktop = useMemo(() => isDesktopApp(), []);
+  const [platform, setPlatform] = useState<DesktopPlatform>(() => guessDesktopPlatform());
+  const [isMaximized, setIsMaximized] = useState(false);
+  const showWinTitlebar = desktop && platform === 'windows';
+  const [appMode, setAppMode] = useState<AppMode | null>(() => (desktop ? getSavedAppMode() : 'cloud'));
+  const [keepLocalAlive, setKeepLocalAlive] = useState<boolean>(() => getKeepLocalAlive());
+  const [localBackendStatus, setLocalBackendStatus] = useState<{ running: boolean; url: string }>({
+    running: false,
+    url: 'http://127.0.0.1:19787',
+  });
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const [cloudUrlInput, setCloudUrlInput] = useState(() => getSavedCloudUrl() || normalizeCloudUrl(stored.baseUrl));
+  const [baseUrl, setBaseUrl] = useState(() => (desktop ? getSavedCloudUrl() : stored.baseUrl));
+  const [token, setToken] = useState(() => (desktop ? getSavedCloudToken() || stored.token : stored.token));
+  const [loginMode, setLoginMode] = useState<'browser' | 'email' | 'token'>(() => (desktop ? 'browser' : 'email'));
+  const [deviceAuthPending, setDeviceAuthPending] = useState<{
+    cloudUrl: string;
+    deviceCode: string;
+    userCode: string;
+    verificationUrl: string;
+    interval: number;
+  } | null>(null);
+  const initialBootDoneRef = useRef(false);
   const [emailInput, setEmailInput] = useState('');
   const [otpInput, setOtpInput] = useState('');
   const [otpSentTo, setOtpSentTo] = useState<string | null>(null);
@@ -143,6 +198,7 @@ export function App() {
 
   const [showIssueToken, setShowIssueToken] = useState(false);
   const [showAddDevice, setShowAddDevice] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [authorizeCode, setAuthorizeCode] = useState<string | null>(() => {
     if (window.location.pathname === '/authorize') {
       return new URLSearchParams(window.location.search).get('code');
@@ -216,18 +272,26 @@ export function App() {
   }, [api, whoami, newService.deviceId]);
 
   const verifyConnection = useCallback(
-    async (urlToUse: string, tokenToUse: string, silent = false) => {
+    async (urlToUse: string, tokenToUse: string, silent = false, targetMode?: AppMode) => {
       if (!silent) {
         setConnecting(true);
         setAuthError(null);
       }
       try {
         const cleanUrl = urlToUse.replace(/\/+$/, '');
-        const client = new TarmacApi(cleanUrl, tokenToUse.trim());
+        const cleanToken = tokenToUse.trim();
+        const client = new TarmacApi(cleanUrl, cleanToken);
         const me = await client.whoami();
-        saveStoredAuth(cleanUrl, tokenToUse);
+        const effectiveMode = targetMode ?? appMode;
+        if (desktop) {
+          if (effectiveMode !== 'local' && cleanToken) {
+            saveCloudToken(cleanToken);
+          }
+        } else {
+          saveStoredAuth(cleanUrl, cleanToken);
+        }
         setBaseUrl(cleanUrl);
-        setToken(tokenToUse.trim());
+        setToken(cleanToken);
         setWhoami(me);
       } catch (err) {
         setWhoami(null);
@@ -238,10 +302,149 @@ export function App() {
         if (!silent) setConnecting(false);
       }
     },
-    [],
+    [appMode, desktop],
+  );
+
+  const activateMode = useCallback(
+    async (mode: AppMode, explicitCloudUrl?: string) => {
+      setSwitchingMode(true);
+      setAuthError(null);
+      setDeviceAuthPending(null);
+      try {
+        saveAppMode(mode);
+        setAppMode(mode);
+        if (mode === 'local') {
+          const res = await startLocalBackend();
+          setLocalBackendStatus(res);
+          setBaseUrl(res.url);
+          setToken('');
+          setSetupInitialized(true);
+          setTab((curr) => (curr === 'users' ? 'overview' : curr));
+          await verifyConnection(res.url, '', false, 'local');
+          notify(locale === 'zh' ? `已切换到本机工作区（${res.url}）` : `Switched to Local Workspace (${res.url})`);
+        } else {
+          if (!keepLocalAlive) {
+            const stopped = await stopLocalBackend().catch(() => ({ running: false, url: 'http://127.0.0.1:19787' }));
+            setLocalBackendStatus(stopped);
+          } else {
+            void getLocalBackendStatus().then(setLocalBackendStatus).catch(() => {});
+          }
+          const targetCloud = normalizeCloudUrl(explicitCloudUrl ?? getSavedCloudUrl());
+          const savedCloudToken = getSavedCloudToken() || stored.token;
+          if (targetCloud) {
+            saveCloudUrl(targetCloud);
+            setCloudUrlInput(targetCloud);
+          }
+          setBaseUrl(targetCloud);
+          setToken(savedCloudToken);
+          setWhoami(null);
+          setOtpSentTo(null);
+          setLoginMode(desktop ? 'browser' : 'email');
+          if (targetCloud) {
+            try {
+              const status = await new TarmacApi(targetCloud, '').setupStatus();
+              setSetupInitialized(status.initialized);
+              if (status.initialized && savedCloudToken) {
+                await verifyConnection(targetCloud, savedCloudToken, true, 'cloud');
+              }
+            } catch {
+              setSetupInitialized(true);
+            }
+          } else {
+            setSetupInitialized(true);
+          }
+          notify(
+            locale === 'zh'
+              ? keepLocalAlive
+                ? '已切换到云端工作区（本机后端仍在后台并行运行）'
+                : '已切换到云端模式（已停止本机后端）'
+              : keepLocalAlive
+                ? 'Switched to Cloud Workspace (local backend kept alive)'
+                : 'Switched to Cloud Mode (local backend stopped)',
+          );
+        }
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Mode switch failed');
+      } finally {
+        setSwitchingMode(false);
+      }
+    },
+    [desktop, keepLocalAlive, locale, stored.token, verifyConnection],
+  );
+
+  const handleToggleKeepLocalAlive = useCallback(
+    async (next: boolean) => {
+      setKeepLocalAlive(next);
+      saveKeepLocalAlive(next);
+      if (!desktop) return;
+      if (next) {
+        try {
+          const st = await startLocalBackend();
+          setLocalBackendStatus(st);
+          notify(locale === 'zh' ? `本机后端已在后台启动（${st.url}）` : `Local backend running (${st.url})`);
+        } catch (err) {
+          notify(err instanceof Error ? err.message : 'Failed to start local backend');
+        }
+      } else if (appMode === 'cloud') {
+        const st = await stopLocalBackend().catch(() => ({ running: false, url: 'http://127.0.0.1:19787' }));
+        setLocalBackendStatus(st);
+        notify(locale === 'zh' ? '已停止本机后台后端' : 'Stopped local backend');
+      }
+    },
+    [appMode, desktop, locale],
   );
 
   useEffect(() => {
+    if (!desktop) return;
+    void getDesktopPlatform().then(setPlatform);
+    void getLocalBackendStatus().then(setLocalBackendStatus).catch(() => {});
+  }, [desktop]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    let unlisten: (() => void) | null = null;
+    void listenTrayModeSwitch((mode) => {
+      void activateMode(mode);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [desktop, activateMode]);
+
+  useEffect(() => {
+    if (initialBootDoneRef.current) return;
+    initialBootDoneRef.current = true;
+
+    if (desktop) {
+      if (appMode === 'local') {
+        void activateMode('local');
+      } else if (appMode === 'cloud') {
+        if (keepLocalAlive) {
+          void startLocalBackend().then(setLocalBackendStatus).catch(() => {});
+        }
+        const savedCloud = getSavedCloudUrl();
+        const savedCloudTok = getSavedCloudToken() || stored.token;
+        if (savedCloud) {
+          void (async () => {
+            try {
+              const status = await new TarmacApi(savedCloud, '').setupStatus();
+              setSetupInitialized(status.initialized);
+              if (status.initialized && savedCloudTok) {
+                await verifyConnection(savedCloud, savedCloudTok, true, 'cloud');
+              }
+            } catch {
+              setSetupInitialized(true);
+            }
+          })();
+        } else {
+          setSetupInitialized(true);
+        }
+      }
+      return;
+    }
+
     void (async () => {
       try {
         const client = new TarmacApi(stored.baseUrl.replace(/\/+$/, ''), '');
@@ -255,7 +458,85 @@ export function App() {
         await verifyConnection(stored.baseUrl, stored.token, true);
       }
     })();
-  }, [stored.baseUrl, stored.token, verifyConnection]);
+  }, [desktop, appMode, activateMode, stored.baseUrl, stored.token, verifyConnection]);
+
+  const handleStartBrowserLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanUrl = normalizeCloudUrl(cloudUrlInput || baseUrl);
+    if (!cleanUrl) {
+      setAuthError(
+        locale === 'zh'
+          ? '请先输入你的云端控制面地址（例如 https://ops.example.com）'
+          : 'Please enter your cloud control plane URL (e.g. https://ops.example.com)',
+      );
+      return;
+    }
+    setConnecting(true);
+    setAuthError(null);
+    try {
+      saveCloudUrl(cleanUrl);
+      setCloudUrlInput(cleanUrl);
+      setBaseUrl(cleanUrl);
+
+      const client = new TarmacApi(cleanUrl, '');
+      const status = await client.setupStatus();
+      setSetupInitialized(status.initialized);
+      if (!status.initialized) {
+        await openExternalUrl(cleanUrl);
+        setAuthError(
+          locale === 'zh'
+            ? '该云端控制面尚未完成首次管理员初始化，已为你打开浏览器，请先在网页端完成初始化后再点击授权登录。'
+            : 'This control plane has not completed First-Time Setup yet. Opened in your browser — finish setup there, then sign in again.',
+        );
+        return;
+      }
+
+      const started = await client.startDeviceAuth('Tarmac Desktop');
+      setDeviceAuthPending({
+        cloudUrl: cleanUrl,
+        deviceCode: started.deviceCode,
+        userCode: started.userCode,
+        verificationUrl: started.verificationUrl,
+        interval: Math.max(2, started.interval || 2),
+      });
+      await openExternalUrl(started.verificationUrl);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to start browser authorization');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!deviceAuthPending) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await new TarmacApi(deviceAuthPending.cloudUrl, '').pollDeviceAuth(
+            deviceAuthPending.deviceCode,
+          );
+          if (cancelled) return;
+          if (res.status === 'approved' && res.token) {
+            setDeviceAuthPending(null);
+            await verifyConnection(deviceAuthPending.cloudUrl, res.token, false);
+          } else if (res.status === 'denied') {
+            setDeviceAuthPending(null);
+            setAuthError(locale === 'zh' ? '浏览器授权请求已被拒绝' : 'Browser authorization request was denied');
+          } else if (res.status === 'expired') {
+            setDeviceAuthPending(null);
+            setAuthError(locale === 'zh' ? '授权码已过期，请重新发起登录' : 'Authorization code expired, please try again');
+          }
+        } catch {
+          // transient network error while polling; keep retrying
+        }
+      })();
+    }, deviceAuthPending.interval * 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [deviceAuthPending, locale, verifyConnection]);
 
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -309,6 +590,9 @@ export function App() {
   useEffect(() => {
     if (whoami) {
       void refreshAll();
+      if (!localStorage.getItem('tarmac_onboarding_seen')) {
+        setShowOnboarding(true);
+      }
     }
   }, [whoami, refreshAll]);
 
@@ -351,12 +635,268 @@ export function App() {
     </div>
   ) : null;
 
+  const wrapWinFrame = (content: React.ReactNode) => {
+    if (!showWinTitlebar) return content;
+    const isZh = locale === 'zh';
+    const modeTag =
+      appMode === 'local'
+        ? isZh
+          ? '本机模式'
+          : 'Local'
+        : appMode === 'cloud'
+          ? isZh
+            ? '云端模式'
+            : 'Cloud'
+          : null;
+    return (
+      <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-apron)] text-[var(--ink-primary)]">
+        <div
+          className="flex h-9 shrink-0 select-none items-center justify-between border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] pl-3 text-xs"
+          onMouseDown={(e) => {
+            if (e.button === 0 && !(e.target as HTMLElement).closest('button')) {
+              void startWindowDragging();
+            }
+          }}
+          onDoubleClick={(e) => {
+            if (!(e.target as HTMLElement).closest('button')) {
+              void toggleMaximizeWindow().then(setIsMaximized);
+            }
+          }}
+        >
+          <div className="flex items-center gap-2 pointer-events-none">
+            <span className="flex h-5 w-5 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-[10px] font-bold text-[var(--accent)]">
+              TM
+            </span>
+            <span className="font-semibold tracking-tight text-[var(--ink-primary)]">Tarmac</span>
+            {modeTag ? (
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  appMode === 'local'
+                    ? 'bg-[#10B981]/15 text-[var(--ok-text)]'
+                    : 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                }`}
+              >
+                {modeTag}
+              </span>
+            ) : null}
+          </div>
+          <div className="flex h-full items-stretch">
+            <button
+              type="button"
+              title={isZh ? '最小化' : 'Minimize'}
+              onClick={() => void minimizeWindow()}
+              className="flex w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--ink-primary)]"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title={isMaximized ? (isZh ? '还原' : 'Restore') : isZh ? '最大化' : 'Maximize'}
+              onClick={() => void toggleMaximizeWindow().then(setIsMaximized)}
+              className="flex w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--ink-primary)]"
+            >
+              <Square className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              title={isZh ? '隐藏到托盘' : 'Hide to Tray'}
+              onClick={() => void closeWindow()}
+              className="flex w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[#EF4444] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">{content}</div>
+      </div>
+    );
+  };
+
+  if (desktop && !appMode) {
+    const isZh = locale === 'zh';
+    return wrapWinFrame(
+      <div className="apron-grid relative flex min-h-full items-center justify-center p-6">
+        <div className={`fixed ${showWinTitlebar ? 'top-12' : 'top-4'} right-4 flex items-center gap-2`}>
+          <button
+            type="button"
+            onClick={toggleLocale}
+            className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] shadow-sm"
+          >
+            <Globe className="h-3.5 w-3.5" />
+            {isZh ? 'EN' : '中文'}
+          </button>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] shadow-sm"
+          >
+            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            {theme === 'dark' ? t.light : t.dark}
+          </button>
+        </div>
+
+        <div className="w-full max-w-2xl space-y-6">
+          <div className="text-center">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-base font-bold text-[var(--accent)]">
+              TM
+            </div>
+            <h1 className="text-xl font-semibold tracking-tight">
+              {isZh ? '选择 Tarmac 运行模式' : 'Choose Tarmac Mode'}
+            </h1>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+              {isZh
+                ? '随时可在顶部栏或系统托盘右键一键切换，像 Magpie 一样顺手。'
+                : 'Switch anytime from the top bar or system tray menu.'}
+            </p>
+          </div>
+
+          {authError ? (
+            <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[var(--danger-text)]">
+              {authError}
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="flex flex-col justify-between rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-lg">
+              <div className="space-y-2.5">
+                <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#10B981]/30 bg-[#10B981]/10 text-[var(--ok-text)]">
+                  <Laptop className="h-5 w-5" />
+                </div>
+                <h2 className="text-base font-semibold">
+                  {isZh ? '本机模式（Local Mode）' : 'Local Mode'}
+                </h2>
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {isZh
+                    ? '在本机后台自动运行轻量 Tarmac 后端与 SQLite（自动避让冲突端口），免登录直接进入，所有数据与密码本仅保存在本机。'
+                    : 'Runs a lightweight local backend & SQLite automatically (auto-selects a free local port). Zero sign-in required; all data stays on this machine.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={switchingMode}
+                onClick={() => void activateMode('local')}
+                className="mt-5 w-full rounded bg-[var(--accent)] py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                {switchingMode ? (isZh ? '正在启动本机后端…' : 'Starting local backend…') : isZh ? '进入本机模式（免登录）' : 'Start Local Mode (No Login)'}
+              </button>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-lg">
+              <div className="space-y-2.5">
+                <div className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#F59E0B]/35 bg-[var(--accent-soft)] text-[var(--accent)]">
+                  <Cloud className="h-5 w-5" />
+                </div>
+                <h2 className="text-base font-semibold">
+                  {isZh ? '云端模式（Cloud Mode）' : 'Cloud Mode'}
+                </h2>
+                <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
+                  {isZh
+                    ? '本机不启动后端，纯桌面客户端直连你的云端控制面（Cloudflare Workers / VPS）。连接后需通过邮箱 OTP 或 API Token 认证登录。'
+                    : 'Pure desktop client with zero local backend overhead. Connects to your Cloudflare Workers / VPS control plane and requires Email OTP or API Token sign-in.'}
+                </p>
+                <input
+                  value={cloudUrlInput}
+                  onChange={(e) => setCloudUrlInput(e.target.value)}
+                  placeholder="https://ops.example.com"
+                  className="mt-2 w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)] focus:border-[#F59E0B] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={switchingMode}
+                onClick={() => void activateMode('cloud', cloudUrlInput)}
+                className="mt-4 w-full rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] py-2 text-xs font-semibold text-[var(--ink-primary)] hover:border-[#F59E0B] disabled:opacity-50"
+              >
+                {isZh ? '下一步：登录云端控制面' : 'Next: Sign In to Cloud'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (desktop && appMode === 'local' && !whoami) {
+    const isZh = locale === 'zh';
+    return wrapWinFrame(
+      <div className="apron-grid relative flex min-h-full items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-6 shadow-2xl space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#10B981]/35 bg-[#10B981]/10 text-[var(--ok-text)]">
+              <Laptop className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-semibold">
+                {isZh ? '本机模式启动中' : 'Starting Local Mode'}
+              </h1>
+              <p className="text-xs text-[var(--ink-secondary)]">
+                {isZh ? '本机模式免登录，正在连接本地 Tarmac 后端…' : 'No sign-in needed. Connecting to local Tarmac backend…'}
+              </p>
+            </div>
+          </div>
+          {authError ? (
+            <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-xs text-[var(--danger-text)]">
+              {authError}
+            </div>
+          ) : null}
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              disabled={switchingMode}
+              onClick={() => void activateMode('local')}
+              className="flex-1 rounded bg-[var(--accent)] py-2 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              {switchingMode ? (isZh ? '启动中…' : 'Starting…') : isZh ? '重试启动本机后端' : 'Retry Local Backend'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void activateMode('cloud')}
+              className="rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-3 py-2 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+            >
+              {isZh ? '改用云端模式' : 'Switch to Cloud'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!whoami) {
     const needsSetup = setupInitialized === false;
-    return (
-      <div className="apron-grid relative flex min-h-screen items-center justify-center p-6">
-        <div className="fixed top-4 right-4 flex items-center gap-2">
-          {!isStandalone ? (
+    return wrapWinFrame(
+      <div className="apron-grid relative flex min-h-full items-center justify-center p-6">
+        <div className={`fixed ${showWinTitlebar ? 'top-12' : 'top-4'} right-4 flex items-center gap-2`}>
+          {desktop ? (
+            <div className="inline-flex items-center rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5 text-[11px] shadow-sm">
+              <button
+                type="button"
+                disabled={switchingMode}
+                onClick={() => void activateMode('local')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
+                  appMode === 'local'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Laptop className="h-3 w-3" />
+                {locale === 'zh' ? '本机' : 'Local'}
+              </button>
+              <button
+                type="button"
+                disabled={switchingMode}
+                onClick={() => void activateMode('cloud')}
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
+                  appMode === 'cloud'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Cloud className="h-3 w-3" />
+                {locale === 'zh' ? '云端' : 'Cloud'}
+              </button>
+            </div>
+          ) : null}
+          {!desktop && !isStandalone ? (
             <button
               type="button"
               onClick={() => void handleInstallClick()}
@@ -399,7 +939,7 @@ export function App() {
             </div>
           </div>
 
-          {needsSetup ? (
+          {needsSetup && !desktop ? (
             <div className="mb-4 rounded border border-[#F59E0B]/35 bg-[var(--accent-soft)] p-3 text-xs text-[var(--accent-text)]">
               {t.setupBanner}
             </div>
@@ -408,22 +948,23 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setLoginMode('email');
+                  setLoginMode(desktop ? 'browser' : 'email');
                   setAuthError(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded py-1.5 font-medium transition-colors ${
-                  loginMode === 'email'
+                  (desktop ? loginMode === 'browser' : loginMode === 'email')
                     ? 'bg-[var(--bg-panel)] text-[var(--ink-primary)] shadow-sm'
                     : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                <Mail className="h-3.5 w-3.5" />
-                {t.tabEmailCode}
+                {desktop ? <ExternalLink className="h-3.5 w-3.5" /> : <Mail className="h-3.5 w-3.5" />}
+                {desktop ? (locale === 'zh' ? '浏览器授权登录' : 'Browser Sign-In') : t.tabEmailCode}
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setLoginMode('token');
+                  setDeviceAuthPending(null);
                   setAuthError(null);
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded py-1.5 font-medium transition-colors ${
@@ -444,7 +985,76 @@ export function App() {
             </div>
           ) : null}
 
-          {needsSetup || loginMode === 'email' ? (
+          {desktop && loginMode === 'browser' ? (
+            deviceAuthPending ? (
+              <div className="space-y-4 text-xs">
+                <div className="rounded border border-[#F59E0B]/35 bg-[var(--accent-soft)] p-3 text-[var(--accent-text)]">
+                  {locale === 'zh'
+                    ? '已为你打开系统浏览器，请在网页中确认下方授权码并点击「批准」：'
+                    : 'Opened your browser. Confirm the code below and click Approve:'}
+                </div>
+                <div className="rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] py-4 text-center font-mono text-2xl font-bold tracking-[0.28em] text-[var(--ink-primary)]">
+                  {deviceAuthPending.userCode}
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
+                  <span>{locale === 'zh' ? '等待浏览器确认授权…' : 'Waiting for browser approval…'}</span>
+                  <span className="font-mono text-[var(--ink-muted)]">{deviceAuthPending.cloudUrl}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(deviceAuthPending.verificationUrl)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded bg-[var(--accent)] py-2 font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {locale === 'zh' ? '重新打开浏览器' : 'Re-open Browser'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeviceAuthPending(null)}
+                    className="rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-3 py-2 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  >
+                    {locale === 'zh' ? '取消' : 'Cancel'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleStartBrowserLogin} className="space-y-4 text-xs">
+                <label className="block space-y-1">
+                  <span className="text-[var(--ink-secondary)]">
+                    {locale === 'zh' ? '云端控制面地址' : 'Cloud Control Plane URL'}
+                  </span>
+                  <input
+                    required
+                    autoFocus
+                    placeholder="https://ops.example.com"
+                    value={cloudUrlInput}
+                    onChange={(e) => setCloudUrlInput(e.target.value)}
+                    className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-2 font-mono text-[var(--ink-primary)] focus:border-[#F59E0B] focus:outline-none"
+                  />
+                </label>
+                <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                  {locale === 'zh'
+                    ? '点击下方按钮将唤起系统浏览器完成邮箱验证码登录并授权桌面客户端，适用于任意自托管 Tarmac 云端实例。'
+                    : 'Opens your default browser to sign in with Email OTP and authorize this desktop client. Works with any self-hosted Tarmac server.'}
+                </p>
+                <button
+                  type="submit"
+                  disabled={connecting}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded bg-[var(--accent)] py-2 font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {connecting
+                    ? locale === 'zh'
+                      ? '正在连接云端…'
+                      : 'Connecting…'
+                    : locale === 'zh'
+                      ? '在浏览器中授权登录'
+                      : 'Sign In via Browser'}
+                </button>
+              </form>
+            )
+          ) : needsSetup || loginMode === 'email' ? (
             otpSentTo ? (
               <form onSubmit={handleVerifyOtp} className="space-y-4 text-xs">
                 <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] p-3 text-[var(--ink-secondary)]">
@@ -509,16 +1119,25 @@ export function App() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void verifyConnection(baseUrl, token, false);
+                const clean = desktop ? normalizeCloudUrl(cloudUrlInput || baseUrl) : baseUrl.trim().replace(/\/+$/, '');
+                if (desktop && clean) {
+                  saveCloudUrl(clean);
+                  setCloudUrlInput(clean);
+                }
+                void verifyConnection(clean, token, false);
               }}
               className="space-y-4 text-xs"
             >
               <label className="block space-y-1">
                 <span className="text-[var(--ink-secondary)]">{t.controlPlaneUrl}</span>
                 <input
-                  placeholder="http://127.0.0.1:8787"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
+                  required={desktop}
+                  placeholder="https://ops.example.com"
+                  value={desktop ? cloudUrlInput : baseUrl}
+                  onChange={(e) => {
+                    if (desktop) setCloudUrlInput(e.target.value);
+                    else setBaseUrl(e.target.value);
+                  }}
                   className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-2 font-mono text-[var(--ink-primary)] focus:border-[#F59E0B] focus:outline-none"
                 />
               </label>
@@ -564,6 +1183,8 @@ export function App() {
     );
   }
 
+  const isLocalMode = desktop && appMode === 'local';
+
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'overview', label: t.nav.overview, icon: <Activity className="h-4 w-4" /> },
     { id: 'devices', label: t.nav.devices, icon: <Server className="h-4 w-4" />, badge: devices.length },
@@ -571,9 +1192,12 @@ export function App() {
     { id: 'tasks', label: t.nav.tasks, icon: <Clock className="h-4 w-4" />, badge: tasks.length },
     { id: 'vault', label: t.nav.vault, icon: <Lock className="h-4 w-4" />, badge: secrets.length },
     { id: 'tokens', label: t.nav.tokens, icon: <KeyRound className="h-4 w-4" />, badge: tokens.filter((tk) => !tk.revokedAt).length },
-    { id: 'users', label: t.nav.users, icon: <Users className="h-4 w-4" />, badge: users.length },
+    ...(!isLocalMode
+      ? [{ id: 'users' as NavTab, label: t.nav.users, icon: <Users className="h-4 w-4" />, badge: users.length }]
+      : []),
     { id: 'alerts', label: t.nav.alerts, icon: <Bell className="h-4 w-4" />, badge: alerts.length },
     { id: 'audit', label: t.nav.audit, icon: <FileText className="h-4 w-4" /> },
+    { id: 'settings', label: locale === 'zh' ? '设置' : 'Settings', icon: <Settings className="h-4 w-4" /> },
   ];
 
   const handleToggleDeviceAlert = async (d: DeviceRecord, next: boolean) => {
@@ -669,19 +1293,21 @@ export function App() {
     }
   };
 
-  return (
-    <div className="flex min-h-screen bg-[var(--bg-apron)] text-[var(--ink-primary)]">
+  return wrapWinFrame(
+    <div className={`flex ${showWinTitlebar ? 'min-h-full' : 'min-h-screen'} bg-[var(--bg-apron)] text-[var(--ink-primary)]`}>
       {/* Left Sidebar */}
       <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-xs font-bold text-[var(--accent)]">
-            TM
+        {!showWinTitlebar ? (
+          <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
+            <div className="flex h-7 w-7 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-xs font-bold text-[var(--accent)]">
+              TM
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-semibold tracking-tight">TARMAC</div>
+              <div className="font-mono text-[10px] text-[var(--ink-muted)]">APRON v0.1</div>
+            </div>
           </div>
-          <div className="leading-tight">
-            <div className="text-sm font-semibold tracking-tight">TARMAC</div>
-            <div className="font-mono text-[10px] text-[var(--ink-muted)]">APRON v0.1</div>
-          </div>
-        </div>
+        ) : null}
 
         <nav className="flex-1 space-y-0.5 p-2.5">
           {navItems.map((item) => {
@@ -689,6 +1315,7 @@ export function App() {
             return (
               <button
                 key={item.id}
+                data-tour={`nav-${item.id}`}
                 onClick={() => setTab(item.id)}
                 className={`flex w-full items-center justify-between rounded px-2.5 py-2 text-xs font-medium transition-colors ${
                   active
@@ -711,25 +1338,54 @@ export function App() {
         </nav>
 
         <div className="border-t border-[var(--border-hairline)] p-3 text-xs">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="truncate font-mono text-[11px] text-[var(--ink-secondary)]">{whoami.name}</span>
-            <span className="shrink-0 rounded border border-[#F59E0B]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--accent-text)]">
-              {whoami.role === 'super_admin' ? 'SUPER' : whoami.role === 'viewer' ? 'VIEWER' : 'ADMIN'}
-            </span>
-          </div>
-          <button
-            onClick={async () => {
-              await authClient.signOut().catch(() => {});
-              clearStoredAuth();
-              setWhoami(null);
-              setToken('');
-              setOtpSentTo(null);
-            }}
-            className="flex w-full items-center justify-center gap-1.5 rounded border border-[var(--border-hairline)] py-1.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            {t.signOut}
-          </button>
+          {isLocalMode ? (
+            <>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
+                  <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+                  {locale === 'zh' ? '本机模式' : 'Local Mode'}
+                </span>
+                <span className="shrink-0 rounded border border-[#10B981]/30 bg-[#10B981]/10 px-1.5 py-0.5 font-mono text-[9px] text-[var(--ok-text)]">
+                  LOCAL
+                </span>
+              </div>
+              <div className="mb-2 truncate font-mono text-[10px] text-[var(--ink-muted)]" title={baseUrl}>
+                {baseUrl.replace(/^https?:\/\//, '')}
+              </div>
+              <button
+                type="button"
+                disabled={switchingMode}
+                onClick={() => void activateMode('cloud')}
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-[var(--border-hairline)] py-1.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                {locale === 'zh' ? '切换到云端模式' : 'Switch to Cloud'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[11px] text-[var(--ink-secondary)]">{whoami.name}</span>
+                <span className="shrink-0 rounded border border-[#F59E0B]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--accent-text)]">
+                  {whoami.role === 'super_admin' ? 'SUPER' : whoami.role === 'viewer' ? 'VIEWER' : 'ADMIN'}
+                </span>
+              </div>
+              <button
+                onClick={async () => {
+                  await authClient.signOut().catch(() => {});
+                  clearStoredAuth();
+                  clearCloudToken();
+                  setWhoami(null);
+                  setToken('');
+                  setOtpSentTo(null);
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-[var(--border-hairline)] py-1.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {t.signOut}
+              </button>
+            </>
+          )}
         </div>
       </aside>
 
@@ -762,7 +1418,37 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-2">
-            {!isStandalone ? (
+            {desktop ? (
+              <div data-tour="mode-switch" className="inline-flex items-center rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  onClick={() => void activateMode('local')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
+                    appMode === 'local'
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <Laptop className="h-3 w-3" />
+                  {locale === 'zh' ? '本机' : 'Local'}
+                </button>
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  onClick={() => void activateMode('cloud')}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${
+                    appMode === 'cloud'
+                      ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <Cloud className="h-3 w-3" />
+                  {locale === 'zh' ? '云端' : 'Cloud'}
+                </button>
+              </div>
+            ) : null}
+            {!desktop && !isStandalone ? (
               <button
                 type="button"
                 onClick={() => void handleInstallClick()}
@@ -772,6 +1458,14 @@ export function App() {
                 {locale === 'zh' ? '安装应用' : 'Install App'}
               </button>
             ) : null}
+            <button
+              type="button"
+              onClick={() => setShowOnboarding(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] hover:border-[#F59E0B]/50 hover:text-[var(--ink-primary)]"
+            >
+              <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {locale === 'zh' ? '新手指引' : 'Guide'}
+            </button>
             <button
               type="button"
               onClick={toggleLocale}
@@ -796,6 +1490,7 @@ export function App() {
               {t.strip.refresh}
             </button>
             <button
+              data-tour="add-device"
               onClick={() => setShowAddDevice(true)}
               className="inline-flex items-center gap-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[#4B5563]"
             >
@@ -803,6 +1498,7 @@ export function App() {
               {t.strip.addDevice}
             </button>
             <button
+              data-tour="authorize-ai"
               onClick={() => setShowIssueToken(true)}
               className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
             >
@@ -815,6 +1511,41 @@ export function App() {
         <main className="flex-1 overflow-y-auto p-6">
           {tab === 'overview' ? (
             <div className="space-y-6">
+              {devices.length === 0 ? (
+                <div className="rounded-xl border border-[#F59E0B]/35 bg-[var(--bg-panel)] p-5 shadow-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+                        <BookOpen className="h-4 w-4 text-[var(--accent)]" />
+                        {locale === 'zh' ? '欢迎使用 Tarmac — 3 步快速开始' : 'Welcome to Tarmac — Quick Start'}
+                      </div>
+                      <p className="max-w-2xl text-xs leading-relaxed text-[var(--ink-secondary)]">
+                        {locale === 'zh'
+                          ? '当前还没有接入任何设备。先添加你的第一台 Linux / Windows / macOS 机器，再按需托管服务、录入加密密码本，并把 tarmac CLI / MCP 接入你的 AI Agent。'
+                          : 'No devices connected yet. Register your first Linux, Windows, or macOS host, then supervise services, store secrets in Vault, and connect your AI Agent via CLI or MCP.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setShowAddDevice(true)}
+                        className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        {locale === 'zh' ? '添加第一台设备' : 'Add First Device'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowOnboarding(true)}
+                        className="inline-flex items-center gap-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-3 py-1.5 font-medium text-[var(--ink-primary)] hover:border-[#F59E0B]"
+                      >
+                        <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        {locale === 'zh' ? '查看完整新手指引' : 'Open Quick-Start Guide'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
                 {[
                   { label: t.cards.devices, value: overview?.counts.devicesTotal ?? 0, sub: `${overview?.counts.devicesOnline ?? 0} ${t.cards.onlineNow}` },
@@ -1769,6 +2500,28 @@ export function App() {
               </div>
             </div>
           ) : null}
+
+          {tab === 'settings' ? (
+            <SettingsView
+              locale={locale}
+              theme={theme}
+              isDesktop={desktop}
+              platform={platform}
+              appMode={appMode}
+              baseUrl={baseUrl}
+              cloudUrlInput={cloudUrlInput}
+              switchingMode={switchingMode}
+              keepLocalAlive={keepLocalAlive}
+              localBackendStatus={localBackendStatus}
+              onToggleKeepLocalAlive={(next) => void handleToggleKeepLocalAlive(next)}
+              onToggleTheme={toggleTheme}
+              onToggleLocale={toggleLocale}
+              onOpenOnboarding={() => setShowOnboarding(true)}
+              onChangeCloudUrl={setCloudUrlInput}
+              onSwitchMode={(mode, url) => void activateMode(mode, url)}
+              onNotify={notify}
+            />
+          ) : null}
         </main>
       </div>
 
@@ -1776,6 +2529,11 @@ export function App() {
         <IssueTokenModal
           api={api}
           apiBaseUrl={baseUrl}
+          locale={locale}
+          isLocalMode={isLocalMode}
+          isDesktop={desktop}
+          platform={platform}
+          onNotify={notify}
           onClose={() => setShowIssueToken(false)}
           onCreated={() => void refreshAll()}
         />
@@ -1787,6 +2545,20 @@ export function App() {
           apiBaseUrl={baseUrl}
           onClose={() => setShowAddDevice(false)}
           onCreated={() => void refreshAll()}
+        />
+      ) : null}
+
+      {showOnboarding ? (
+        <SpotlightTour
+          locale={locale}
+          isDesktop={desktop}
+          isLocalMode={isLocalMode}
+          onClose={(dismissForever) => {
+            if (dismissForever) {
+              localStorage.setItem('tarmac_onboarding_seen', '1');
+            }
+            setShowOnboarding(false);
+          }}
         />
       ) : null}
 

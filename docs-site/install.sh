@@ -2,13 +2,17 @@
 set -euo pipefail
 
 # Tarmac One-Line Installer (macOS / Linux)
-# Downloads prebuilt zero-dependency binaries from GitHub Releases into any chosen directory.
+# Installs prebuilt zero-dependency binaries (CLI + Agent) and the global AI Agent Skill.
 # Usage:
+#   curl -fsSL https://accsci.github.io/Tarmac/install.sh | bash
 #   curl -fsSL https://accsci.github.io/Tarmac/install.sh | bash -s -- --dir ~/.tarmac
+#   curl -fsSL https://accsci.github.io/Tarmac/install.sh | bash -s -- --skill-only
 
 REPO="ACCSCI/Tarmac"
 INSTALL_DIR="${TARMAC_DIR:-$HOME/.tarmac}"
 BIN_DIR="${HOME}/.local/bin"
+SKILL_ONLY=0
+NO_SKILL=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -16,11 +20,55 @@ while [[ $# -gt 0 ]]; do
       INSTALL_DIR="$2"
       shift 2
       ;;
+    --skill-only)
+      SKILL_ONLY=1
+      shift
+      ;;
+    --no-skill)
+      NO_SKILL=1
+      shift
+      ;;
     *)
       shift
       ;;
   esac
 done
+
+install_skill() {
+  local agents_dir="${HOME}/.agents/skills/tarmac"
+  local claude_root="${HOME}/.claude/skills"
+  local claude_dir="${claude_root}/tarmac"
+  local pages_url="https://accsci.github.io/Tarmac/skill/SKILL.md"
+  local raw_url="https://raw.githubusercontent.com/${REPO}/main/docs-site/skill/SKILL.md"
+
+  mkdir -p "${agents_dir}" "${claude_root}"
+  if ! curl -fsSL "${pages_url}" -o "${agents_dir}/SKILL.md"; then
+    curl -fsSL "${raw_url}" -o "${agents_dir}/SKILL.md"
+  fi
+
+  if [ -L "${claude_dir}" ]; then
+    ln -sfn "${agents_dir}" "${claude_dir}"
+  elif [ -d "${claude_dir}" ]; then
+    cp "${agents_dir}/SKILL.md" "${claude_dir}/SKILL.md"
+  else
+    ln -s "${agents_dir}" "${claude_dir}" || {
+      mkdir -p "${claude_dir}"
+      cp "${agents_dir}/SKILL.md" "${claude_dir}/SKILL.md"
+    }
+  fi
+
+  echo "✓ Installed global Tarmac Agent Skill to ${agents_dir}/SKILL.md"
+  echo "✓ Synced Claude skill entry at ${claude_dir}"
+}
+
+if [ "${SKILL_ONLY}" -eq 1 ]; then
+  echo ""
+  echo "  TARMAC · Global AI Agent Skill Installer"
+  echo ""
+  install_skill
+  echo ""
+  exit 0
+fi
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH="$(uname -m)"
@@ -36,7 +84,7 @@ case "$OS" in
 esac
 
 echo ""
-echo "  TARMAC · Prebuilt Binary Installer (${TARGET})"
+echo "  TARMAC · Prebuilt Binary & Agent Skill Installer (${TARGET})"
 echo "  Install location: ${INSTALL_DIR}"
 echo ""
 
@@ -70,7 +118,13 @@ ln -sf "${INSTALL_DIR}/bin/tarmac-agent" "${BIN_DIR}/tarmac-agent"
 echo ""
 echo "✓ Installed tarmac & tarmac-agent to ${INSTALL_DIR}/bin"
 echo "✓ Linked into ${BIN_DIR}"
+
+if [ "${NO_SKILL}" -eq 0 ]; then
+  install_skill
+fi
+
 echo ""
-echo "Sign in via browser approval:"
-echo "  tarmac auth login --url https://your-tarmac-domain"
+echo "Next steps:"
+echo "  • Local Mode (zero auth when Tarmac Desktop is running): tarmac auth profiles"
+echo "  • Cloud Mode (browser approval): tarmac auth login --profile cloud --url https://ops.example.com"
 echo ""

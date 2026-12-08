@@ -80,6 +80,7 @@ jobs:
         with:
           name: tarmac-${{ matrix.target }}
           path: tarmac-${{ matrix.target }}.${{ matrix.archive }}
+          retention-days: 1
 
   publish:
     name: Publish GitHub Release

@@ -1,17 +1,62 @@
 ﻿param(
-  [string]$InstallDir = ""
+  [string]$InstallDir = "",
+  [switch]$SkillOnly,
+  [switch]$SkipSkill
 )
 
 $ErrorActionPreference = "Stop"
 
+function Install-TarmacSkill {
+  $AgentsDir = Join-Path $HOME ".agents\skills\tarmac"
+  $ClaudeRoot = Join-Path $HOME ".claude\skills"
+  $ClaudeDir = Join-Path $ClaudeRoot "tarmac"
+  $PagesSkillUrl = "https://accsci.github.io/Tarmac/skill/SKILL.md"
+  $RawSkillUrl = "https://raw.githubusercontent.com/ACCSCI/Tarmac/main/docs-site/skill/SKILL.md"
+
+  New-Item -ItemType Directory -Force -Path $AgentsDir | Out-Null
+  New-Item -ItemType Directory -Force -Path $ClaudeRoot | Out-Null
+
+  $TargetSkill = Join-Path $AgentsDir "SKILL.md"
+  try {
+    Invoke-WebRequest -Uri $PagesSkillUrl -OutFile $TargetSkill -UseBasicParsing
+  } catch {
+    Invoke-WebRequest -Uri $RawSkillUrl -OutFile $TargetSkill -UseBasicParsing
+  }
+
+  if (-not (Test-Path $ClaudeDir)) {
+    try {
+      cmd /c mklink /J "`"$ClaudeDir`"" "`"$AgentsDir`"" | Out-Null
+    } catch {
+      New-Item -ItemType Directory -Force -Path $ClaudeDir | Out-Null
+      Copy-Item $TargetSkill (Join-Path $ClaudeDir "SKILL.md") -Force
+    }
+    if (-not (Test-Path $ClaudeDir)) {
+      New-Item -ItemType Directory -Force -Path $ClaudeDir | Out-Null
+      Copy-Item $TargetSkill (Join-Path $ClaudeDir "SKILL.md") -Force
+    }
+  } else {
+    $Item = Get-Item $ClaudeDir -Force
+    if (-not ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      Copy-Item $TargetSkill (Join-Path $ClaudeDir "SKILL.md") -Force
+    }
+  }
+
+  Write-Host "Installed global Tarmac Agent Skill -> $TargetSkill" -ForegroundColor Green
+  Write-Host "Synced Claude Skill directory     -> $ClaudeDir" -ForegroundColor Green
+}
+
+if ($SkillOnly) {
+  Write-Host ""
+  Write-Host "  TARMAC · Global AI Agent Skill Installer" -ForegroundColor Yellow
+  Write-Host ""
+  Install-TarmacSkill
+  Write-Host ""
+  return
+}
+
 $DefaultDir = Join-Path $env:LOCALAPPDATA "Tarmac"
 if (-not $InstallDir) {
-  if ([Environment]::UserInteractive) {
-    $inputDir = Read-Host "Install location (press Enter for default: $DefaultDir)"
-    $InstallDir = if ($inputDir.Trim()) { $inputDir.Trim() } else { $DefaultDir }
-  } else {
-    $InstallDir = $DefaultDir
-  }
+  $InstallDir = $DefaultDir
 }
 
 $BinDir = Join-Path $InstallDir "bin"
@@ -30,21 +75,38 @@ try {
   Write-Host "Downloading $ZipUrl..."
   Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
   Expand-Archive -Path $TmpZip -DestinationPath $TmpExtract -Force
-  Copy-Item (Join-Path $TmpExtract "tarmac.exe") (Join-Path $BinDir "tarmac.exe") -Force
-  Copy-Item (Join-Path $TmpExtract "tarmac-agent.exe") (Join-Path $BinDir "tarmac-agent.exe") -Force
+  $CliBin = Get-ChildItem -Path $TmpExtract -Recurse -Filter "tarmac.exe" | Select-Object -First 1
+  if (-not $CliBin) {
+    throw "tarmac.exe not found inside downloaded archive"
+  }
+  Copy-Item $CliBin.FullName (Join-Path $BinDir "tarmac.exe") -Force
+  $AgentBin = Get-ChildItem -Path $TmpExtract -Recurse -Filter "tarmac-agent.exe" | Select-Object -First 1
+  if ($AgentBin) {
+    Copy-Item $AgentBin.FullName (Join-Path $BinDir "tarmac-agent.exe") -Force
+  }
 } finally {
   Remove-Item $TmpZip -Force -ErrorAction SilentlyContinue
   Remove-Item $TmpExtract -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($UserPath -notlike "*$BinDir*") {
+if (-not $UserPath) {
+  [Environment]::SetEnvironmentVariable("Path", $BinDir, "User")
+  $env:PATH = "$env:PATH;$BinDir"
+} elseif ($UserPath -notlike "*$BinDir*") {
   [Environment]::SetEnvironmentVariable("Path", "$UserPath;$BinDir", "User")
   $env:PATH = "$env:PATH;$BinDir"
 }
 
 Write-Host ""
 Write-Host "Installed tarmac.exe & tarmac-agent.exe to $BinDir" -ForegroundColor Green
-Write-Host "Next step (browser login like cf auth login):"
-Write-Host "  tarmac auth login --url https://your-tarmac-domain" -ForegroundColor Yellow
+
+if (-not $SkipSkill) {
+  Install-TarmacSkill
+}
+
+Write-Host ""
+Write-Host "Next steps:"
+Write-Host "  - Local Mode (zero auth when Tarmac Desktop runs): tarmac auth profiles" -ForegroundColor Cyan
+Write-Host "  - Cloud Mode (browser login like cf auth login): tarmac auth login --profile cloud --url https://ops.example.com" -ForegroundColor Yellow
 Write-Host ""

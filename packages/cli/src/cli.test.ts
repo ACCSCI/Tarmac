@@ -8,8 +8,15 @@ import {
   parseDeviceServiceRef,
   parseSshAddress,
   resolveSshConnection,
+  resolveWorkspaceProfileFlag,
 } from './index.ts';
-import { readConfig, writeConfig } from './config.ts';
+import {
+  readConfig,
+  resolveConfig,
+  setDefaultProfile,
+  upsertProfile,
+  writeConfig,
+} from './config.ts';
 import type { TarmacClient } from './client.ts';
 import { handleMcpMessage } from './mcp.ts';
 
@@ -277,6 +284,109 @@ describe('config file', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  test('supports multi-profile storage, switching, and zero-config local fallback', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'tarmac-cli-'));
+    const path = join(directory, 'config.json');
+    const prevUrl = process.env.TARMAC_URL;
+    const prevToken = process.env.TARMAC_TOKEN;
+    const prevProfile = process.env.TARMAC_PROFILE;
+    const prevWorkspace = process.env.TARMAC_WORKSPACE;
+    delete process.env.TARMAC_URL;
+    delete process.env.TARMAC_TOKEN;
+    delete process.env.TARMAC_PROFILE;
+    delete process.env.TARMAC_WORKSPACE;
+
+    try {
+      // Unconfigured: auto-detects healthy local backend with empty token
+      const zeroConfig = await resolveConfig({
+        configPath: path,
+        detectLocal: async () => 'http://127.0.0.1:19787',
+      });
+      expect(zeroConfig).toEqual({
+        url: 'http://127.0.0.1:19787',
+        token: '',
+        profile: 'local',
+      });
+
+      // Save cloud profile and set as default
+      await upsertProfile(
+        'cloud',
+        { url: 'https://ops.example.com/', token: 'tmc_cloud_123' },
+        { setDefault: true, configPath: path },
+      );
+
+      const defaultCloud = await resolveConfig({
+        configPath: path,
+        detectLocal: async () => 'http://127.0.0.1:19787',
+      });
+      expect(defaultCloud).toEqual({
+        url: 'https://ops.example.com',
+        token: 'tmc_cloud_123',
+        profile: 'cloud',
+      });
+
+      // Explicit local profile still resolves locally even when cloud is default
+      const explicitLocal = await resolveConfig({
+        profile: 'local',
+        configPath: path,
+        detectLocal: async () => 'http://127.0.0.1:19800',
+      });
+      expect(explicitLocal).toEqual({
+        url: 'http://127.0.0.1:19800',
+        token: '',
+        profile: 'local',
+      });
+
+      // Switch default profile to local without losing saved cloud profile
+      await setDefaultProfile('local', path);
+      const afterSwitch = await resolveConfig({
+        configPath: path,
+        detectLocal: async () => 'http://127.0.0.1:19787',
+      });
+      expect(afterSwitch).toEqual({
+        url: 'http://127.0.0.1:19787',
+        token: '',
+        profile: 'local',
+      });
+
+      const explicitCloud = await resolveConfig({
+        profile: 'cloud',
+        configPath: path,
+        detectLocal: async () => undefined,
+      });
+      expect(explicitCloud).toEqual({
+        url: 'https://ops.example.com',
+        token: 'tmc_cloud_123',
+        profile: 'cloud',
+      });
+    } finally {
+      if (prevUrl !== undefined) process.env.TARMAC_URL = prevUrl;
+      if (prevToken !== undefined) process.env.TARMAC_TOKEN = prevToken;
+      if (prevProfile !== undefined) process.env.TARMAC_PROFILE = prevProfile;
+      if (prevWorkspace !== undefined) process.env.TARMAC_WORKSPACE = prevWorkspace;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('does not confuse device --profile flag with workspace profile flag', () => {
+    const devReg = parseArgs(['devices', 'register', '--name', 'box', '--profile', 'full']);
+    expect(resolveWorkspaceProfileFlag(devReg)).toBeUndefined();
+
+    const devUpd = parseArgs([
+      'devices',
+      'update',
+      'dev_1',
+      '--profile',
+      'eco',
+      '--workspace',
+      'cloud',
+    ]);
+    expect(resolveWorkspaceProfileFlag(devUpd)).toBe('cloud');
+
+    const svcList = parseArgs(['services', 'list', '--profile', 'local']);
+    expect(resolveWorkspaceProfileFlag(svcList)).toBe('local');
   });
 });
 

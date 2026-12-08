@@ -256,6 +256,29 @@ export class TarmacApi {
     });
   }
 
+  startDeviceAuth(name = 'Tarmac Desktop') {
+    return this.req<{
+      deviceCode: string;
+      userCode: string;
+      verificationUrl: string;
+      expiresIn: number;
+      interval: number;
+    }>('/api/v1/auth/device/start', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  pollDeviceAuth(deviceCode: string) {
+    return this.req<{
+      status: 'pending' | 'approved' | 'denied' | 'expired' | 'consumed';
+      token?: string;
+    }>('/api/v1/auth/device/poll', {
+      method: 'POST',
+      body: JSON.stringify({ deviceCode }),
+    });
+  }
+
   getDeviceAuthInfo(code: string) {
     return this.req<{
       userCode: string;

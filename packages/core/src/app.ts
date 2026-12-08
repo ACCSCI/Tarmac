@@ -63,6 +63,7 @@ export interface CreateAppOptions {
   authBaseUrl?: string;
   allowedEmails?: string[];
   requireSetup?: boolean;
+  localMode?: boolean;
   onOtpGenerated?: (info: { email: string; otp: string; type: string }) => Promise<void> | void;
 }
 
@@ -476,7 +477,8 @@ async function writeAudit(db: SqlDriver, input: AuditInput): Promise<void> {
 
 export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   const { db, masterKey, runtime, sendEmail, alertEmailTo, notifier } = options;
-  const requireSetup = options.requireSetup ?? true;
+  const localMode = options.localMode === true;
+  const requireSetup = localMode ? false : (options.requireSetup ?? true);
   const app = new Hono<AppEnv>();
 
   const getUserCount = async (): Promise<number> => {
@@ -769,6 +771,17 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       }
     }
 
+    if (localMode) {
+      c.set('auth', {
+        tokenId: 'local_desktop',
+        tokenName: 'local-desktop',
+        role: 'super_admin',
+        scope: roleToScope('super_admin'),
+      });
+      await next();
+      return;
+    }
+
     throw new HTTPException(401, { message: 'Authentication required' });
   });
 
@@ -847,8 +860,9 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   app.get('/api/v1/setup/status', async (c) => {
     const userCount = await getUserCount();
     return c.json({
-      initialized: !requireSetup || userCount > 0,
+      initialized: localMode || !requireSetup || userCount > 0,
       requireSetup,
+      localMode,
       userCount,
     });
   });

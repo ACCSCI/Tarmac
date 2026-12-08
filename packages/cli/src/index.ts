@@ -15,7 +15,17 @@ import {
   type ServiceRunner,
   type UpdateServiceRequest,
 } from '@tarmac/shared';
-import { getConfigPath, resolveConfig, writeConfig } from './config.ts';
+import {
+  DEFAULT_LOCAL_URL,
+  detectLocalBackendUrl,
+  getConfigPath,
+  isLoopbackUrl,
+  readConfig,
+  resolveConfig,
+  setDefaultProfile,
+  upsertProfile,
+  type ResolvedCliConfig,
+} from './config.ts';
 import {
   TarmacApiError,
   TarmacClient,
@@ -485,17 +495,49 @@ function listOf(value: unknown, preferred?: string): Array<Record<string, unknow
   );
 }
 
-async function makeClient(): Promise<TarmacClient> {
-  const config = await resolveConfig();
-  return new TarmacClient(config);
+export function resolveWorkspaceProfileFlag(parsed: ParsedArgs): string | undefined {
+  const explicitWorkspace = stringFlag(parsed.flags, 'workspace');
+  if (explicitWorkspace && explicitWorkspace.trim().length > 0) {
+    return explicitWorkspace.trim();
+  }
+  const cmd = parsed.positionals[0];
+  const sub = parsed.positionals[1];
+  // `devices register/update --profile <eco|standard|full>` uses `--profile` for device profile.
+  if (cmd === 'devices' && (sub === 'register' || sub === 'update')) {
+    return undefined;
+  }
+  const explicitProfile = stringFlag(parsed.flags, 'profile');
+  return explicitProfile && explicitProfile.trim().length > 0
+    ? explicitProfile.trim()
+    : undefined;
+}
+
+async function makeClientWithMeta(parsed: ParsedArgs): Promise<{
+  client: TarmacClient;
+  config: ResolvedCliConfig;
+}> {
+  const config = await resolveConfig({ profile: resolveWorkspaceProfileFlag(parsed) });
+  return { client: new TarmacClient(config), config };
+}
+
+async function makeClient(parsed: ParsedArgs): Promise<TarmacClient> {
+  const { client } = await makeClientWithMeta(parsed);
+  return client;
 }
 
 function usage(): string {
   return [
     'tarmac <command> [options] [--json]',
     '',
+    'Workspace selection (applies to all API commands & `mcp serve`):',
+    '  --profile <local|cloud|name>   Select saved profile or local auto-connect',
+    '  --workspace <name>             Alias for --profile (useful with devices --profile)',
+    '  (Zero-config fallback: auto-connects to running Local Mode backend if unconfigured)',
+    '',
     'Commands:',
-    '  auth login --url <url> [--token <token>] [--name <clientName>] [--no-open]',
+    '  auth login [--url <url>] [--token <token>] [--profile <name>] [--no-default] [--name <clientName>] [--no-open]',
+    '  auth profiles | list',
+    '  auth use <profile>',
     '  auth whoami',
     '  overview',
     '  devices list | inspect <id> | register | update <id>',
@@ -513,7 +555,7 @@ function usage(): string {
     '  fs push <localPath> <deviceId>:<remotePath>',
     '  ssh <deviceIdOrName> [--user <user>] [--port <port>] [--key-secret <secretKey>] [-- <command>]',
     '  exec --device <id> [--secret-ref a,b] [--cwd <dir>] [--timeout 60] -- <command>',
-    '  mcp serve',
+    '  mcp serve [--profile <name>]',
     '',
     'Add --json to any command for machine-readable output.',
   ].join('\n');
@@ -527,16 +569,62 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
   switch (command) {
     case 'auth': {
       if (sub === 'login') {
-        const url = requireFlag(flags, 'url').replace(/\/+$/, '');
+        const requestedProfile = resolveWorkspaceProfileFlag(parsed);
+        let url = stringFlag(flags, 'url')?.replace(/\/+$/, '');
+        if (!url) {
+          if (requestedProfile === 'local') {
+            url = (await detectLocalBackendUrl()) ?? DEFAULT_LOCAL_URL;
+          } else {
+            url = requireFlag(flags, 'url').replace(/\/+$/, '');
+          }
+        }
+        const profileName = requestedProfile ?? (isLoopbackUrl(url) ? 'local' : 'cloud');
+        const setDefault = flags['no-default'] !== true;
         const explicitToken = stringFlag(flags, 'token');
         if (explicitToken) {
-          await writeConfig({ url, token: explicitToken });
+          await upsertProfile(profileName, { url, token: explicitToken }, { setDefault });
           emit(
-            { ok: true, url, token: maskToken(explicitToken), configPath: getConfigPath() },
+            {
+              ok: true,
+              profile: profileName,
+              default: setDefault,
+              url,
+              token: maskToken(explicitToken),
+              configPath: getConfigPath(),
+            },
             json,
-            `Logged in to ${url} (token ${maskToken(explicitToken)})`,
+            `Logged in profile "${profileName}" -> ${url} (token ${maskToken(explicitToken)})`,
           );
           return;
+        }
+
+        if (isLoopbackUrl(url)) {
+          try {
+            const statusRes = await fetch(`${url}/api/v1/setup/status`, {
+              signal: AbortSignal.timeout(1000),
+            });
+            if (statusRes.ok) {
+              const statusJson = (await statusRes.json()) as { localMode?: boolean };
+              if (statusJson.localMode) {
+                await upsertProfile(profileName, { url }, { setDefault });
+                emit(
+                  {
+                    ok: true,
+                    profile: profileName,
+                    default: setDefault,
+                    url,
+                    token: '(local zero-auth)',
+                    configPath: getConfigPath(),
+                  },
+                  json,
+                  `Connected local profile "${profileName}" -> ${url} (zero-auth)`,
+                );
+                return;
+              }
+            }
+          } catch {
+            // Fall through to device flow if not reachable or not localMode.
+          }
         }
 
         // Browser Device Authorization Flow (like `cf auth login` / `gh auth login`)
@@ -606,40 +694,125 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
             throw new Error('Authorization request expired. Please run `tarmac auth login` again.');
           }
           if (polled.status === 'approved' && polled.token) {
-            await writeConfig({ url, token: polled.token });
+            await upsertProfile(profileName, { url, token: polled.token }, { setDefault });
             emit(
               {
                 ok: true,
+                profile: profileName,
+                default: setDefault,
                 url,
                 token: maskToken(polled.token),
                 approvedBy: polled.approvedBy ?? null,
                 configPath: getConfigPath(),
               },
               json,
-              `✓ Authorized by ${polled.approvedBy ?? 'admin'}! Saved credentials to ${getConfigPath()}`,
+              `✓ Authorized profile "${profileName}" by ${polled.approvedBy ?? 'admin'}! Saved credentials to ${getConfigPath()}`,
             );
             return;
           }
         }
         throw new Error('Timed out waiting for browser authorization.');
       }
-      if (sub === 'whoami') {
-        const client = await makeClient();
-        emit(await client.whoami(), json);
+      if (sub === 'profiles' || sub === 'list') {
+        const fileConfig = await readConfig();
+        const detectedLocal = await detectLocalBackendUrl();
+        const combined: Record<string, { url: string; token?: string }> = {
+          ...(fileConfig.profiles ?? {}),
+        };
+        if (Object.keys(combined).length === 0 && fileConfig.url) {
+          combined[isLoopbackUrl(fileConfig.url) ? 'local' : 'cloud'] = {
+            url: fileConfig.url,
+            ...(fileConfig.token ? { token: fileConfig.token } : {}),
+          };
+        }
+        const activeName =
+          fileConfig.defaultProfile ??
+          (fileConfig.url
+            ? isLoopbackUrl(fileConfig.url)
+              ? 'local'
+              : 'cloud'
+            : detectedLocal
+              ? 'local'
+              : undefined);
+        const rows = Object.entries(combined).map(([name, entry]) => ({
+          profile: name,
+          active: name === activeName,
+          url: entry.url,
+          auth: entry.token ? maskToken(entry.token) : '(zero-auth)',
+          source: 'saved',
+        }));
+        if (!combined.local) {
+          rows.unshift({
+            profile: 'local',
+            active: activeName === 'local',
+            url: detectedLocal ?? DEFAULT_LOCAL_URL,
+            auth: '(zero-auth)',
+            source: detectedLocal ? 'auto-detected' : 'built-in',
+          });
+        }
+        if (json) {
+          emit(
+            {
+              defaultProfile: activeName ?? null,
+              localReachable: Boolean(detectedLocal),
+              localUrl: detectedLocal ?? null,
+              configPath: getConfigPath(),
+              profiles: rows,
+            },
+            true,
+          );
+        } else {
+          emit(rows, false);
+        }
         return;
       }
-      throw new Error('Usage: tarmac auth <login|whoami>');
+      if (sub === 'use') {
+        const targetProfile = positionals[2];
+        if (!targetProfile) {
+          throw new Error('Usage: tarmac auth use <profile>');
+        }
+        const updated = await setDefaultProfile(targetProfile);
+        emit(
+          {
+            ok: true,
+            defaultProfile: updated.defaultProfile ?? targetProfile,
+            url: updated.url ?? null,
+            configPath: getConfigPath(),
+          },
+          json,
+          `Default workspace profile set to "${updated.defaultProfile ?? targetProfile}"`,
+        );
+        return;
+      }
+      if (sub === 'whoami') {
+        const { client, config } = await makeClientWithMeta(parsed);
+        const result = await client.whoami();
+        if (result && typeof result === 'object' && !Array.isArray(result)) {
+          emit(
+            {
+              profile: config.profile ?? null,
+              url: config.url,
+              ...(result as Record<string, unknown>),
+            },
+            json,
+          );
+        } else {
+          emit(result, json);
+        }
+        return;
+      }
+      throw new Error('Usage: tarmac auth <login|profiles|use|whoami>');
     }
 
     case 'overview': {
-      const client = await makeClient();
+      const client = await makeClient(parsed);
       emit(await client.overview(), json);
       return;
     }
 
     case 'devices': {
       if (sub === 'list') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listDevices(), 'devices');
         emit(rows, json);
         return;
@@ -647,7 +820,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       if (sub === 'inspect') {
         const id = positionals[2];
         if (!id) throw new Error('Usage: tarmac devices inspect <id>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.inspectDevice(id), json);
         return;
       }
@@ -661,7 +834,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
             ? { directUrl: stringFlag(flags, 'direct-url') }
             : {}),
         });
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.registerDevice(body), json);
         return;
       }
@@ -676,7 +849,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const directUrl = stringFlag(flags, 'direct-url');
         if (directUrl !== undefined) patch.directUrl = directUrl;
         const body = UpdateDeviceRequestSchema.parse(patch);
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.updateDevice(id, body), json);
         return;
       }
@@ -686,7 +859,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
     case 'ports': {
       if (sub === 'list') {
         const deviceId = requireFlag(flags, 'device', '--device <id>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listPorts(deviceId), 'ports');
         emit(rows, json);
         return;
@@ -696,7 +869,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
 
     case 'services': {
       if (sub === 'list') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listServices(stringFlag(flags, 'device')), 'services');
         emit(rows, json);
         return;
@@ -728,7 +901,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
             : {}),
           healthCheck: healthCheckFromFlags(flags),
         });
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.createService(body), json);
         return;
       }
@@ -746,7 +919,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const maxRestarts = intFlag(flags, 'max-restarts') ?? 5;
         const healthCheck = healthCheckFromFlags(flags);
 
-        const client = await makeClient();
+        const client = await makeClient(parsed);
 
         const portFlag = stringFlag(flags, 'port');
         let ports: number[] = [];
@@ -837,7 +1010,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       }
       if (sub === 'start' || sub === 'stop' || sub === 'restart') {
         const ref = parseDeviceServiceRef(positionals[2] ?? '');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const ticket = await client.issueTicket({
           deviceId: ref.deviceId,
           action: 'restart',
@@ -863,7 +1036,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       if (sub === 'logs') {
         const ref = parseDeviceServiceRef(positionals[2] ?? '');
         const tail = intFlag(flags, 'tail') ?? 200;
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const ticket = await client.issueTicket({
           deviceId: ref.deviceId,
           action: 'read',
@@ -893,7 +1066,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
 
     case 'secrets': {
       if (sub === 'list') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listSecrets(stringFlag(flags, 'scope')), 'secrets');
         emit(rows, json);
         return;
@@ -910,7 +1083,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
           scope: stringFlag(flags, 'scope') ?? 'global',
           ...(stringFlag(flags, 'device') ? { deviceId: stringFlag(flags, 'device') } : {}),
         });
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const result = await client.setSecret(body);
         emit(result ?? { ok: true, key, scope: body.scope }, json);
         return;
@@ -918,14 +1091,14 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       if (sub === 'get') {
         const key = positionals[2];
         if (!key) throw new Error('Usage: tarmac secrets get <key>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.getSecret(key), json);
         return;
       }
       if (sub === 'delete') {
         const key = positionals[2];
         if (!key) throw new Error('Usage: tarmac secrets delete <key>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const result = await client.deleteSecret(key);
         emit(result ?? { ok: true, key }, json);
         return;
@@ -935,7 +1108,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
 
     case 'tokens': {
       if (sub === 'list') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listTokens(), 'tokens');
         emit(rows, json);
         return;
@@ -953,14 +1126,14 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
           }),
           ...(expiresInDays !== undefined ? { expiresInDays } : {}),
         });
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.createToken(body), json);
         return;
       }
       if (sub === 'revoke') {
         const id = positionals[2];
         if (!id) throw new Error('Usage: tarmac tokens revoke <id>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const result = await client.revokeToken(id);
         emit(result ?? { ok: true, id }, json);
         return;
@@ -974,7 +1147,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         if (limit < 1 || limit > 1000) {
           throw new Error('--limit must be between 1 and 1000');
         }
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listAudit(limit));
         emit(rows, json);
         return;
@@ -995,7 +1168,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         throw new Error('--port must be between 1 and 65535');
       }
 
-      const client = await makeClient();
+      const client = await makeClient(parsed);
       const device = await resolveDevice(client, target);
       const connection = resolveSshConnection(device, {
         ...(stringFlag(flags, 'user') ? { user: stringFlag(flags, 'user') } : {}),
@@ -1057,7 +1230,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       const secretRefs = csvFlag(flags, 'secret-ref') ?? [];
       const cwd = stringFlag(flags, 'cwd');
 
-      const client = await makeClient();
+      const client = await makeClient(parsed);
       const ticket = await client.issueTicket({
         deviceId,
         action: 'exec',
@@ -1108,7 +1281,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         }
         const ref = parseDevicePathRef(remoteRef);
         const content = await readFile(localPath);
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const ticket = await client.issueTicket({
           deviceId: ref.deviceId,
           action: 'fs',
@@ -1134,7 +1307,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
 
     case 'tasks': {
       if (sub === 'list') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listTasks(stringFlag(flags, 'device')), 'tasks');
         emit(rows, json);
         return;
@@ -1156,7 +1329,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
           ...(enabled !== undefined ? { enabled } : {}),
           ...(alertOnFailure !== undefined ? { alertOnFailure } : {}),
         });
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.createTask(body), json);
         return;
       }
@@ -1173,14 +1346,14 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const cmd = stringFlag(flags, 'cmd');
         if (cmd !== undefined) patch.command = cmd;
         const body = UpdateTaskRequestSchema.parse(patch);
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.updateTask(id, body), json);
         return;
       }
       if (sub === 'delete') {
         const id = positionals[2];
         if (!id) throw new Error('Usage: tarmac tasks delete <id>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const result = await client.deleteTask(id);
         emit(result ?? { ok: true, id }, json, `Deleted task ${id}`);
         return;
@@ -1192,7 +1365,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         if (limit < 1 || limit > 100) {
           throw new Error('--limit must be between 1 and 100');
         }
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listTaskRuns(id, limit), 'runs');
         emit(rows, json);
         return;
@@ -1200,7 +1373,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       if (sub === 'run') {
         const id = positionals[2];
         if (!id) throw new Error('Usage: tarmac tasks run <id>');
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const outcome = await runTaskNow(client, id);
         if (json) {
           console.log(JSON.stringify(outcome, null, 2));
@@ -1235,7 +1408,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
 
     case 'mcp': {
       if (sub === 'serve') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         await serveMcp(client);
         return;
       }
@@ -1248,13 +1421,13 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         if (limit < 1 || limit > 1000) {
           throw new Error('--limit must be between 1 and 1000');
         }
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         const rows = listOf(await client.listAlerts(limit), 'alerts');
         emit(rows, json);
         return;
       }
       if (sub === 'test') {
-        const client = await makeClient();
+        const client = await makeClient(parsed);
         emit(await client.testAlert(), json);
         return;
       }

@@ -120,9 +120,11 @@ export class TarmacClient {
     body?: unknown,
   ): Promise<T> {
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.token}`,
       accept: 'application/json',
     };
+    if (this.token.trim().length > 0) {
+      headers.Authorization = `Bearer ${this.token}`;
+    }
     if (body !== undefined) headers['content-type'] = 'application/json';
 
     let response: Response;

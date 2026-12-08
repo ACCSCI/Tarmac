@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "cargo run --manifest-path src-tauri/Cargo.toml",
-    "build": "cargo build --release --manifest-path src-tauri/Cargo.toml"
+    "dev": "node dev.mjs",
+    "build": "pnpm --filter @tarmac/web build && cargo build --release --manifest-path src-tauri/Cargo.toml"
   }
 }
