@@ -37,6 +37,7 @@ import {
   runTaskNow,
 } from './client.ts';
 import { serveMcp } from './mcp.ts';
+import { getPromptCatalog, getPromptTopic, normalizeLang, renderGuide } from './prompts.ts';
 
 export interface ParsedArgs {
   positionals: string[];
@@ -535,6 +536,8 @@ function usage(): string {
     '  (Zero-config fallback: auto-connects to running Local Mode backend if unconfigured)',
     '',
     'Commands:',
+    '  guide [--lang zh|en]',
+    '  prompt [list|gpu|cf|vps|local|add-device|project] [--lang zh|en]',
     '  auth login [--url <url>] [--token <token>] [--profile <name>] [--no-default] [--name <clientName>] [--no-open]',
     '  auth profiles | list',
     '  auth use <profile>',
@@ -1432,6 +1435,64 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         return;
       }
       throw new Error('Usage: tarmac alerts <list|test>');
+    }
+
+    case 'guide': {
+      const lang = normalizeLang(stringFlag(flags, 'lang'));
+      if (json) {
+        emit(
+          {
+            lang,
+            guide: renderGuide(lang),
+            topics: getPromptCatalog(lang).map((t) => ({
+              id: t.id,
+              title: t.title,
+              summary: t.summary,
+            })),
+          },
+          true,
+        );
+      } else {
+        console.log(renderGuide(lang));
+      }
+      return;
+    }
+
+    case 'prompt': {
+      const lang = normalizeLang(stringFlag(flags, 'lang'));
+      const topicArg = sub;
+      if (!topicArg || topicArg === 'list') {
+        const list = getPromptCatalog(lang).map((t) => ({
+          id: t.id,
+          title: t.title,
+          summary: t.summary,
+        }));
+        if (json) {
+          emit({ lang, topics: list }, true);
+        } else {
+          emit(list, false);
+          console.log('');
+          console.log(
+            lang === 'en'
+              ? 'Run `tarmac prompt <id>` (e.g. `tarmac prompt gpu`) to print a copy-ready AI prompt.'
+              : '执行 `tarmac prompt <id>`（例如 `tarmac prompt gpu`）即可打印可直接发给 AI 的完整提示词。',
+          );
+        }
+        return;
+      }
+      const topic = getPromptTopic(topicArg, lang);
+      if (!topic) {
+        const valid = getPromptCatalog(lang)
+          .map((t) => t.id)
+          .join(', ');
+        throw new Error(`Unknown prompt topic "${topicArg}". Available topics: ${valid}`);
+      }
+      if (json) {
+        emit({ lang, ...topic }, true);
+      } else {
+        console.log(topic.prompt);
+      }
+      return;
     }
 
     default:

@@ -34,6 +34,13 @@ struct CliSkillStatus {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct HostInfo {
+    hostname: String,
+    os: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct InstallActionResult {
     ok: bool,
     message: String,
@@ -386,8 +393,7 @@ fn compute_cli_skill_status() -> CliSkillStatus {
     }
 }
 
-fn find_prebuilt_cli_binary() -> Option<PathBuf> {
-    let bin = cli_bin_name();
+fn find_prebuilt_binary(bin: &str) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -404,18 +410,26 @@ fn find_prebuilt_cli_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn find_cli_source_entry() -> Option<PathBuf> {
+fn find_source_entry(pkg_rel: &str, dev_rel: &str) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("packages/cli/src/index.ts"));
-        candidates.push(cwd.join("../../cli/src/index.ts"));
+        candidates.push(cwd.join(pkg_rel));
+        candidates.push(cwd.join(dev_rel));
     }
     if let Ok(exe) = std::env::current_exe() {
         for ancestor in exe.ancestors().take(6) {
-            candidates.push(ancestor.join("packages/cli/src/index.ts"));
+            candidates.push(ancestor.join(pkg_rel));
         }
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_prebuilt_cli_binary() -> Option<PathBuf> {
+    find_prebuilt_binary(cli_bin_name())
+}
+
+fn find_cli_source_entry() -> Option<PathBuf> {
+    find_source_entry("packages/cli/src/index.ts", "../../cli/src/index.ts")
 }
 
 #[cfg(target_os = "windows")]
@@ -647,6 +661,451 @@ fn install_tarmac_cli() -> Result<InstallActionResult, String> {
     })
 }
 
+fn agent_bin_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "tarmac-agent.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "tarmac-agent"
+    }
+}
+
+#[tauri::command]
+fn get_host_info() -> HostInfo {
+    let env_host = std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let hostname = env_host.unwrap_or_else(|| {
+        let mut cmd = Command::new("hostname");
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "my-device".to_string())
+    });
+
+    HostInfo {
+        hostname,
+        os: get_platform().to_string(),
+    }
+}
+
+#[tauri::command]
+fn configure_cli_profile(
+    profile: String,
+    url: String,
+    token: Option<String>,
+    set_default: bool,
+) -> Result<String, String> {
+    let profile_name = profile.trim();
+    if profile_name.is_empty() {
+        return Err("Profile name cannot be empty".to_string());
+    }
+    let clean_url = url.trim().trim_end_matches('/').to_string();
+    if clean_url.is_empty() {
+        return Err("Control plane URL cannot be empty".to_string());
+    }
+    let clean_token = token
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+
+    let home = user_home_dir()?;
+    let config_dir = home.join(".tarmac");
+    std::fs::create_dir_all(&config_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", config_dir.display()))?;
+    let config_path = config_dir.join("config.json");
+
+    let mut root: serde_json::Map<String, serde_json::Value> = if config_path.is_file() {
+        std::fs::read_to_string(&config_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
+    let mut profiles_map = root
+        .get("profiles")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    // Preserve legacy top-level url/token when migrating to multi-profile config
+    if profiles_map.is_empty() {
+        if let Some(legacy_url) = root.get("url").and_then(|v| v.as_str()) {
+            let legacy_clean = legacy_url.trim().trim_end_matches('/');
+            if !legacy_clean.is_empty() {
+                let legacy_is_local = legacy_clean.contains("127.0.0.1")
+                    || legacy_clean.contains("localhost");
+                let legacy_key = if legacy_is_local { "local" } else { "cloud" };
+                if legacy_key != profile_name {
+                    let mut legacy_entry = serde_json::Map::new();
+                    legacy_entry.insert(
+                        "url".to_string(),
+                        serde_json::Value::String(legacy_clean.to_string()),
+                    );
+                    if let Some(legacy_tok) = root.get("token").and_then(|v| v.as_str()) {
+                        if !legacy_tok.trim().is_empty() {
+                            legacy_entry.insert(
+                                "token".to_string(),
+                                serde_json::Value::String(legacy_tok.to_string()),
+                            );
+                        }
+                    }
+                    profiles_map.insert(
+                        legacy_key.to_string(),
+                        serde_json::Value::Object(legacy_entry),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut entry = serde_json::Map::new();
+    entry.insert("url".to_string(), serde_json::Value::String(clean_url.clone()));
+    if let Some(ref tok) = clean_token {
+        entry.insert("token".to_string(), serde_json::Value::String(tok.clone()));
+    }
+    profiles_map.insert(profile_name.to_string(), serde_json::Value::Object(entry));
+    root.insert("profiles".to_string(), serde_json::Value::Object(profiles_map));
+
+    let should_set_default = set_default || !root.contains_key("defaultProfile");
+    if should_set_default {
+        root.insert(
+            "defaultProfile".to_string(),
+            serde_json::Value::String(profile_name.to_string()),
+        );
+        root.insert("url".to_string(), serde_json::Value::String(clean_url.clone()));
+        if let Some(tok) = clean_token {
+            root.insert("token".to_string(), serde_json::Value::String(tok));
+        } else {
+            root.remove("token");
+        }
+    }
+
+    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(root))
+        .map_err(|e| format!("Failed to serialize CLI config: {e}"))?;
+    std::fs::write(&config_path, format!("{serialized}\n"))
+        .map_err(|e| format!("Failed to write {}: {e}", config_path.display()))?;
+
+    Ok(format!(
+        "Configured CLI profile \"{profile_name}\" -> {clean_url} ({})",
+        config_path.display()
+    ))
+}
+
+#[tauri::command]
+fn install_local_agent(
+    core_url: String,
+    device_id: String,
+    agent_token: String,
+    signing_secret: String,
+    profile: String,
+    direct_url: Option<String>,
+) -> Result<String, String> {
+    let clean_core = core_url.trim().trim_end_matches('/').to_string();
+    let clean_direct = direct_url.unwrap_or_default().trim().to_string();
+    let clean_profile = if profile.trim().is_empty() {
+        "standard".to_string()
+    } else {
+        profile.trim().to_string()
+    };
+
+    #[cfg(target_os = "windows")]
+    let install_dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| user_home_dir().unwrap_or_else(|_| PathBuf::from(".")).join("AppData").join("Local"))
+        .join("TarmacAgent");
+
+    #[cfg(not(target_os = "windows"))]
+    let install_dir = user_home_dir()?.join(".tarmac-agent");
+
+    std::fs::create_dir_all(&install_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", install_dir.display()))?;
+    let exe_target = install_dir.join(agent_bin_name());
+
+    // Stop any running agent first so Windows doesn't lock tarmac-agent.exe
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Stop-ScheduledTask -TaskName 'TarmacAgent' -ErrorAction SilentlyContinue; \
+                 Get-Process -Name 'tarmac-agent' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
+            ])
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    if let Some(prebuilt) = find_prebuilt_binary(agent_bin_name()) {
+        let same_file = prebuilt.canonicalize().ok() == exe_target.canonicalize().ok();
+        if !same_file {
+            std::fs::copy(&prebuilt, &exe_target).map_err(|e| {
+                format!(
+                    "Failed to copy {} -> {}: {e}",
+                    prebuilt.display(),
+                    exe_target.display()
+                )
+            })?;
+        }
+    } else if let Some(entry) =
+        find_source_entry("packages/agent/src/index.ts", "../../agent/src/index.ts")
+    {
+        let mut cmd = Command::new("bun");
+        cmd.arg("build")
+            .arg(&entry)
+            .arg("--compile")
+            .arg("--outfile")
+            .arg(&exe_target)
+            .stdin(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed to compile local agent via bun: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("bun build agent failed: {}", err.trim()));
+        }
+    } else {
+        #[cfg(target_os = "windows")]
+        {
+            let target_escaped = exe_target.to_string_lossy().replace('\'', "''");
+            let ps_dl = format!(
+                "$ErrorActionPreference='Stop'; \
+                 $zip=Join-Path $env:TEMP ('tarmac-agent-' + [guid]::NewGuid().ToString('N') + '.zip'); \
+                 $ext=Join-Path $env:TEMP ('tarmac-agent-ext-' + [guid]::NewGuid().ToString('N')); \
+                 try {{ \
+                   Invoke-WebRequest -Uri 'https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-windows-x64.zip' -OutFile $zip -UseBasicParsing; \
+                   Expand-Archive -Path $zip -DestinationPath $ext -Force; \
+                   $bin=Get-ChildItem -Path $ext -Recurse -Filter 'tarmac-agent.exe' | Select-Object -First 1; \
+                   if (-not $bin) {{ throw 'tarmac-agent.exe not found in release archive' }}; \
+                   Copy-Item $bin.FullName '{target_escaped}' -Force; \
+                 }} finally {{ \
+                   Remove-Item $zip -Force -ErrorAction SilentlyContinue; \
+                   Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue; \
+                 }}"
+            );
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-Command", &ps_dl])
+                .stdin(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("Failed to download Windows agent archive: {e}"))?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Failed to download tarmac-agent: {}", err.trim()));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let target_triple = if cfg!(target_os = "macos") {
+                if cfg!(target_arch = "aarch64") {
+                    "darwin-arm64"
+                } else {
+                    "darwin-x64"
+                }
+            } else if cfg!(target_arch = "aarch64") {
+                "linux-arm64"
+            } else {
+                "linux-x64"
+            };
+            let url = format!(
+                "https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-{target_triple}.tar.gz"
+            );
+            let target_escaped = exe_target.to_string_lossy().replace('\'', "'\\''");
+            let sh_dl = format!(
+                "set -euo pipefail; \
+                 tmp=\"$(mktemp -d)\"; trap 'rm -rf \"$tmp\"' EXIT; \
+                 curl -fsSL '{url}' -o \"$tmp/pkg.tar.gz\"; \
+                 tar -xzf \"$tmp/pkg.tar.gz\" -C \"$tmp\"; \
+                 cp \"$tmp/tarmac-{target_triple}/tarmac-agent\" '{target_escaped}'; \
+                 chmod 0755 '{target_escaped}'"
+            );
+            let output = Command::new("bash")
+                .args(["-c", &sh_dl])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("Failed to download agent archive: {e}"))?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("Failed to download tarmac-agent: {}", err.trim()));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let esc = |s: &str| s.replace('`', "``").replace('"', "`\"");
+        let start_script_path = install_dir.join("start-agent.ps1");
+        let ps_body = format!(
+            "$env:TARMAC_CORE_URL = \"{}\"\r\n\
+             $env:TARMAC_DEVICE_ID = \"{}\"\r\n\
+             $env:TARMAC_AGENT_TOKEN = \"{}\"\r\n\
+             $env:TARMAC_SIGNING_SECRET = \"{}\"\r\n\
+             $env:TARMAC_PROFILE = \"{}\"\r\n\
+             $env:TARMAC_AGENT_PORT = \"8788\"\r\n\
+             $env:TARMAC_DIRECT_URL = \"{}\"\r\n\
+             $SelfDir = Split-Path -Parent $MyInvocation.MyCommand.Path\r\n\
+             & \"$SelfDir\\tarmac-agent.exe\" 1>> \"$SelfDir\\agent.log\" 2>> \"$SelfDir\\agent.err.log\"\r\n",
+            esc(&clean_core),
+            esc(&device_id),
+            esc(&agent_token),
+            esc(&signing_secret),
+            esc(&clean_profile),
+            esc(&clean_direct)
+        );
+        std::fs::write(&start_script_path, ps_body)
+            .map_err(|e| format!("Failed to write {}: {e}", start_script_path.display()))?;
+
+        let script_esc = start_script_path.to_string_lossy().replace('\'', "''");
+        let setup_ps = format!(
+            "$ErrorActionPreference='Stop'; \
+             $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
+             if ($IsAdmin) {{ \
+               try {{ \
+                 Get-NetFirewallRule -DisplayName 'TarmacAgent-8788' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue; \
+                 New-NetFirewallRule -DisplayName 'TarmacAgent-8788' -Direction Inbound -Protocol TCP -LocalPort 8788 -RemoteAddress @('LocalSubnet','100.64.0.0/10') -Action Allow -Profile Any | Out-Null; \
+               }} catch {{}} \
+             }}; \
+             $Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script_esc}\"'; \
+             $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); \
+             if ($IsAdmin) {{ \
+               $T1 = New-ScheduledTaskTrigger -AtStartup; \
+               $T2 = New-ScheduledTaskTrigger -AtLogOn; \
+               $P = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest; \
+               Register-ScheduledTask -TaskName 'TarmacAgent' -Action $Action -Trigger @($T1,$T2) -Principal $P -Settings $Settings -Force | Out-Null; \
+             }} else {{ \
+               $T2 = New-ScheduledTaskTrigger -AtLogOn; \
+               Register-ScheduledTask -TaskName 'TarmacAgent' -Action $Action -Trigger $T2 -Settings $Settings -Force | Out-Null; \
+             }}; \
+             Start-ScheduledTask -TaskName 'TarmacAgent'"
+        );
+
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &setup_ps])
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Failed to register TarmacAgent startup task: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Failed to start TarmacAgent task: {}", err.trim()));
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&exe_target) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&exe_target, perms);
+        }
+
+        let env_path = install_dir.join("agent.env");
+        let env_body = format!(
+            "TARMAC_CORE_URL={clean_core}\n\
+             TARMAC_DEVICE_ID={device_id}\n\
+             TARMAC_AGENT_TOKEN={agent_token}\n\
+             TARMAC_SIGNING_SECRET={signing_secret}\n\
+             TARMAC_PROFILE={clean_profile}\n\
+             TARMAC_AGENT_PORT=8788\n\
+             TARMAC_DIRECT_URL={clean_direct}\n"
+        );
+        std::fs::write(&env_path, env_body)
+            .map_err(|e| format!("Failed to write {}: {e}", env_path.display()))?;
+
+        #[cfg(target_os = "macos")]
+        {
+            let home = user_home_dir()?;
+            let agents_dir = home.join("Library").join("LaunchAgents");
+            std::fs::create_dir_all(&agents_dir)
+                .map_err(|e| format!("Failed to create LaunchAgents dir: {e}"))?;
+            let plist_path = agents_dir.join("com.tarmac.agent.plist");
+            let plist = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+                 <plist version=\"1.0\"><dict>\n\
+                   <key>Label</key><string>com.tarmac.agent</string>\n\
+                   <key>ProgramArguments</key><array>\n\
+                     <string>/bin/bash</string><string>-lc</string>\n\
+                     <string>set -a &amp;&amp; source \"{}\" &amp;&amp; exec \"{}\"</string>\n\
+                   </array>\n\
+                   <key>RunAtLoad</key><true/>\n\
+                   <key>KeepAlive</key><true/>\n\
+                   <key>StandardOutPath</key><string>{}/agent.log</string>\n\
+                   <key>StandardErrorPath</key><string>{}/agent.err.log</string>\n\
+                 </dict></plist>\n",
+                env_path.display(),
+                exe_target.display(),
+                install_dir.display(),
+                install_dir.display()
+            );
+            std::fs::write(&plist_path, plist)
+                .map_err(|e| format!("Failed to write {}: {e}", plist_path.display()))?;
+            let _ = Command::new("launchctl").args(["unload", &plist_path.to_string_lossy()]).output();
+            let out = Command::new("launchctl")
+                .args(["load", "-w", &plist_path.to_string_lossy()])
+                .output()
+                .map_err(|e| format!("Failed to load launchd agent: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "launchctl load failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let home = user_home_dir()?;
+            let unit_dir = home.join(".config").join("systemd").join("user");
+            std::fs::create_dir_all(&unit_dir)
+                .map_err(|e| format!("Failed to create user systemd dir: {e}"))?;
+            let unit_path = unit_dir.join("tarmac-agent.service");
+            let unit = format!(
+                "[Unit]\nDescription=Tarmac Fleet Agent\nAfter=network-online.target\n\n\
+                 [Service]\nType=simple\nEnvironmentFile={}\nExecStart={}\nRestart=always\nRestartSec=5\n\n\
+                 [Install]\nWantedBy=default.target\n",
+                env_path.display(),
+                exe_target.display()
+            );
+            std::fs::write(&unit_path, unit)
+                .map_err(|e| format!("Failed to write {}: {e}", unit_path.display()))?;
+            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).output();
+            let _ = Command::new("systemctl")
+                .args(["--user", "enable", "--now", "tarmac-agent"])
+                .output();
+        }
+    }
+
+    Ok(format!(
+        "Installed and started Tarmac Agent in {}",
+        install_dir.display()
+    ))
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -673,7 +1132,10 @@ fn main() {
             window_start_dragging,
             get_cli_skill_status,
             install_tarmac_cli,
-            install_agent_skill
+            install_agent_skill,
+            get_host_info,
+            configure_cli_profile,
+            install_local_agent
         ])
         .setup(|app| {
             let show_item =

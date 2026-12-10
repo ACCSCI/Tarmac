@@ -187,6 +187,60 @@ export async function installAgentSkill(): Promise<InstallActionResult> {
   return window.__TAURI_INTERNALS__.invoke<InstallActionResult>('install_agent_skill');
 }
 
+export interface HostInfo {
+  hostname: string;
+  os: 'windows' | 'macos' | 'linux';
+}
+
+export async function getHostInfo(): Promise<HostInfo> {
+  if (!window.__TAURI_INTERNALS__) {
+    const p = guessDesktopPlatform();
+    return {
+      hostname: 'my-device',
+      os: p === 'macos' || p === 'linux' ? p : 'windows',
+    };
+  }
+  return window.__TAURI_INTERNALS__.invoke<HostInfo>('get_host_info');
+}
+
+export async function configureCliProfile(params: {
+  profile: string;
+  url: string;
+  token?: string;
+  setDefault?: boolean;
+}): Promise<string> {
+  if (!window.__TAURI_INTERNALS__) {
+    throw new Error('Desktop runtime required');
+  }
+  return window.__TAURI_INTERNALS__.invoke<string>('configure_cli_profile', {
+    profile: params.profile,
+    url: params.url,
+    token: params.token ?? null,
+    setDefault: params.setDefault ?? true,
+  });
+}
+
+export async function installLocalAgent(params: {
+  coreUrl: string;
+  deviceId: string;
+  agentToken: string;
+  signingSecret: string;
+  profile?: string;
+  directUrl?: string;
+}): Promise<string> {
+  if (!window.__TAURI_INTERNALS__) {
+    throw new Error('Desktop runtime required');
+  }
+  return window.__TAURI_INTERNALS__.invoke<string>('install_local_agent', {
+    coreUrl: params.coreUrl,
+    deviceId: params.deviceId,
+    agentToken: params.agentToken,
+    signingSecret: params.signingSecret,
+    profile: params.profile ?? 'standard',
+    directUrl: params.directUrl ?? null,
+  });
+}
+
 export async function listenTrayModeSwitch(handler: (mode: AppMode) => void): Promise<() => void> {
   const internals = window.__TAURI_INTERNALS__;
   if (!internals) return () => {};

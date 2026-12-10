@@ -19,6 +19,7 @@ import {
 } from './config.ts';
 import type { TarmacClient } from './client.ts';
 import { handleMcpMessage } from './mcp.ts';
+import { getPromptCatalog, getPromptTopic, renderGuide } from './prompts.ts';
 
 describe('parseArgs', () => {
   test('parses positionals, flags, and --json', () => {
@@ -569,5 +570,29 @@ describe('MCP message handler', () => {
     };
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toBe('boom');
+  });
+});
+
+describe('beginner guide and prompt catalog', () => {
+  test('renders zh and en guide summaries', () => {
+    expect(renderGuide('zh')).toContain('tarmac prompt gpu');
+    expect(renderGuide('en')).toContain('tarmac prompt cf');
+  });
+
+  test('provides all expected scenario topics in both languages', () => {
+    const zhIds = getPromptCatalog('zh').map((t) => t.id);
+    const enIds = getPromptCatalog('en').map((t) => t.id);
+    expect(zhIds).toEqual(['gpu', 'cf', 'vps', 'local', 'add-device', 'project']);
+    expect(enIds).toEqual(zhIds);
+    expect(getPromptTopic('gpu', 'zh')?.prompt).toContain('Tailscale');
+    expect(getPromptTopic('cf', 'en')?.prompt).toContain('wrangler.local.jsonc');
+    expect(getPromptTopic('nonexistent', 'zh')).toBeUndefined();
+  });
+
+  test('parses guide and prompt flags', () => {
+    const parsed = parseArgs(['prompt', 'gpu', '--lang', 'en', '--json']);
+    expect(parsed.positionals).toEqual(['prompt', 'gpu']);
+    expect(parsed.flags.lang).toBe('en');
+    expect(parsed.json).toBe(true);
   });
 });

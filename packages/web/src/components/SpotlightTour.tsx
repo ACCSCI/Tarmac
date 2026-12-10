@@ -38,23 +38,27 @@ export function SpotlightTour({ locale, isDesktop, isLocalMode, onClose }: Spotl
       {
         id: 'add-device',
         selector: '[data-tour="add-device"]',
-        titleZh: '1. 接入你的第一台设备',
-        titleEn: '1. Connect Your First Device',
-        descZh:
-          '点击这里注册 Linux 服务器、Windows 电脑或 Mac，获取专属 Agent Token 与一键启动命令。接入后会自动上报硬件型号、CPU/内存/磁盘/GPU 显存与端口，并支持按机器配置切换性能档位。',
-        descEn:
-          'Register any Linux server, Windows PC, or Mac here to get an agent token and ready-to-run command. Streams hardware model, CPU/RAM/disk/GPU VRAM, and ports with adaptive performance profiles.',
+        titleZh: '1. 把你的电脑或服务器接进来',
+        titleEn: '1. Connect Any PC or Server',
+        descZh: isDesktop
+          ? '想接入当前这台电脑，打开后点一下「一键接入本机」即可；要接入远程显卡机或 VPS，不用懂 Tailscale 也能按提示选，直接复制 AI 提示词让你的编程助手替你装好。'
+          : '把家里的显卡机、云服务器（Linux / Windows / Mac）接进来。不懂内网穿透也能按引导选，注册后直接复制一条提示词发给你的 AI 助手就会帮你自动装好并上线。',
+        descEn: isDesktop
+          ? 'Click "Connect This PC" for 1-click setup on this computer, or pick a remote server / GPU box and copy the AI prompt to let your coding agent install it.'
+          : 'Register your GPU PC or cloud servers here. Just copy the generated AI prompt into Cursor / Claude Code and let your agent finish the setup.',
         preferredSide: 'bottom',
       },
       {
         id: 'authorize-ai',
         selector: '[data-tour="authorize-ai"]',
-        titleZh: '2. 让 AI Agent 安全接管运维',
-        titleEn: '2. Authorize Your AI Agent (CLI & MCP)',
-        descZh:
-          '签发最小权限 Token（支持 inject_only 零明文注入），让 Claude Code / Cursor / OpenCode 等本地 Agent 通过 tarmac CLI（--json）或内置 14 工具 MCP Server 自动化巡检与部署。',
-        descEn:
-          'Issue least-privilege tokens (including zero-plaintext inject_only) so Claude Code, Cursor, or OpenCode can automate ops via tarmac CLI (--json) or the native 14-tool MCP server.',
+        titleZh: '2. 让 AI 助手接管繁琐运维',
+        titleEn: '2. Connect Your AI Coding Agent',
+        descZh: isDesktop
+          ? '想让 Claude Code / Cursor 帮你部署服务、看日志或调用另一台机器的显卡？点这里可以直接一键装好 CLI + 全局 Skill + 本机配置，也可以复制 MCP 配置或 AI 指引。'
+          : '想让 Claude Code / Cursor 帮你看端口、部署服务或调度另一台电脑的显卡？点这里复制 MCP 配置或一键安装命令给 AI 即可。',
+        descEn: isDesktop
+          ? 'Set up CLI + global Agent Skill + local config in one click, or copy MCP JSON so Claude Code / Cursor can inspect ports, deploy apps, and use remote GPUs.'
+          : 'Copy MCP JSON, one-line installer, or AGENTS.md instructions so Claude Code / Cursor can safely operate your machines.',
         preferredSide: 'bottom',
       },
       ...(isDesktop
@@ -62,14 +66,14 @@ export function SpotlightTour({ locale, isDesktop, isLocalMode, onClose }: Spotl
             {
               id: 'mode-switch',
               selector: '[data-tour="mode-switch"]',
-              titleZh: '3. 本机 / 云端一键切换',
-              titleEn: '3. One-Click Local / Cloud Switch',
+              titleZh: '3. 本机 / 云端随时切（也可同时跑）',
+              titleEn: '3. Local / Cloud Workspace Switch',
               descZh: isLocalMode
-                ? '当前为本机模式（免登录、数据存在本机 SQLite）。随时点击这里或右键右下角系统托盘，即可一键切换至自托管云端控制面并自动停止本机后端。'
-                : '当前为云端模式（纯客户端，不占本地后端资源）。随时点击这里或右键系统托盘，即可一键切回免登录本机模式。',
+                ? '当前为本机模式（免登录、只管自己电脑，不依赖任何服务器）。点这里可随时切到云端控制面管多台机器；默认还会保持本机后端在后台并行运行，秒切不掉线。'
+                : '当前为云端模式（统一管所有服务器和电脑）。点这里或系统托盘可随时切回本机模式；默认本机与云端双工作区同时保活。',
               descEn: isLocalMode
-                ? 'Currently in Local Mode (zero sign-in, local SQLite). Click here or right-click the system tray anytime to switch to a cloud control plane.'
-                : 'Currently in Cloud Mode (pure client). Click here or right-click the system tray anytime to switch back to Local Mode.',
+                ? 'Currently in Local Mode (zero login, single-PC data stays local). Switch to your Cloud control plane anytime — by default both stay alive in parallel.'
+                : 'Currently in Cloud Mode (fleet-wide view). Switch back to Local Mode anytime via this toggle or the tray menu.',
               preferredSide: 'bottom' as const,
             },
           ]
@@ -77,34 +81,36 @@ export function SpotlightTour({ locale, isDesktop, isLocalMode, onClose }: Spotl
       {
         id: 'nav-services',
         selector: '[data-tour="nav-services"]',
-        titleZh: isDesktop ? '4. 统一服务托管与自愈' : '3. 统一服务托管与自愈',
-        titleEn: isDesktop ? '4. Services & Auto-Recovery' : '3. Services & Auto-Recovery',
+        titleZh: isDesktop ? '4. 一键托管服务（挂了自动重启）' : '3. Managed Services & Self-Healing',
+        titleEn: isDesktop ? '4. Managed Services & Self-Healing' : '3. Managed Services & Self-Healing',
         descZh:
-          '统一管理 Docker、Compose、systemd、Windows 服务及普通进程。每项服务可独立开关「异常自愈」与「宕机告警」，健康检查在目标机本地执行。',
+          '不管是 Python / Node 脚本、Docker 还是 Windows 服务都能统一看护。打开「异常自愈」，服务崩了会在目标机器本地自动拉起，并通知你。',
         descEn:
-          'Supervise Docker, Compose, systemd, Windows services, and plain processes in one place with per-service auto-recovery and down-alert toggles.',
+          'Supervise Python/Node scripts, Docker, Compose, systemd, and Windows services with local auto-recovery when an app crashes.',
         preferredSide: 'right',
       },
       {
         id: 'nav-vault',
         selector: '[data-tour="nav-vault"]',
-        titleZh: isDesktop ? '5. AES-256-GCM 加密密码本' : '4. AES-256-GCM 加密密码本',
-        titleEn: isDesktop ? '5. Encrypted Secret Vault' : '4. Encrypted Secret Vault',
+        titleZh: isDesktop ? '5. 加密密码本（告别明文 .env）' : '4. Encrypted Vault (No Plaintext .env)',
+        titleEn: isDesktop ? '5. Encrypted Vault (No Plaintext .env)' : '4. Encrypted Vault (No Plaintext .env)',
         descZh:
-          '把数据库密码、API Key、SSH 凭证加密存进密码本。配合作用域令牌，AI Agent 可以在不接触明文密码的前提下完成远程执行与部署。',
+          '把 API Key 和数据库密码存在这里（AES-256-GCM 加密）。跑服务时只按名字注入环境变量，AI 助手可以帮你跑起服务，但永远看不到密码明文。',
         descEn:
-          'Store passwords, API keys, and SSH credentials encrypted with AES-256-GCM. Scoped tokens let AI agents execute jobs without ever seeing plaintext secrets.',
+          'Store API keys and database passwords encrypted with AES-256-GCM. AI agents can inject secrets by reference without ever reading plaintext.',
         preferredSide: 'right',
       },
       {
         id: 'nav-settings',
         selector: '[data-tour="nav-settings"]',
-        titleZh: isDesktop ? '6. 设置与检查更新' : '5. 设置与检查更新',
-        titleEn: isDesktop ? '6. Settings & Updates' : '5. Settings & Updates',
-        descZh:
-          '在这里可以切换深浅色主题、语言、配置默认云端控制面地址、一键检查 GitHub 最新版本更新，也可以随时重新打开本指引。',
-        descEn:
-          'Configure theme, language, default cloud control plane URL, check for new GitHub releases, or replay this interactive walkthrough anytime.',
+        titleZh: isDesktop ? '6. 一键安装 CLI/Skill 与检查更新' : '5. One-Click Installers & Settings',
+        titleEn: isDesktop ? '6. One-Click Setup & Updates' : '5. One-Click Setup & Updates',
+        descZh: isDesktop
+          ? '在这里可以点一键按钮安装本机 CLI + 全局 Agent Skill + 绑定配置，管理双工作区并行开关、主题语言与检查更新。'
+          : '在这里可以一键复制 CLI & Skill 安装命令、切换主题语言，或随时重播本引导。',
+        descEn: isDesktop
+          ? 'Run one-click setup for CLI, global Agent Skill, and config, manage dual-workspace settings, theme, language, and updates.'
+          : 'Copy one-line CLI & Agent Skill installers, switch theme/language, or replay this tour anytime.',
         preferredSide: 'right',
       },
     ],

@@ -1517,12 +1517,16 @@ export function App() {
                     <div className="space-y-1.5">
                       <div className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
                         <BookOpen className="h-4 w-4 text-[var(--accent)]" />
-                        {locale === 'zh' ? '欢迎使用 Tarmac — 3 步快速开始' : 'Welcome to Tarmac — Quick Start'}
+                        {locale === 'zh' ? '欢迎使用 Tarmac — AI 跨设备遥控器 & 密码本' : 'Welcome to Tarmac — AI Remote Control & Vault'}
                       </div>
                       <p className="max-w-2xl text-xs leading-relaxed text-[var(--ink-secondary)]">
                         {locale === 'zh'
-                          ? '当前还没有接入任何设备。先添加你的第一台 Linux / Windows / macOS 机器，再按需托管服务、录入加密密码本，并把 tarmac CLI / MCP 接入你的 AI Agent。'
-                          : 'No devices connected yet. Register your first Linux, Windows, or macOS host, then supervise services, store secrets in Vault, and connect your AI Agent via CLI or MCP.'}
+                          ? desktop
+                            ? '当前还没有设备接入。点右侧「+ 添加设备」可以一键接入本机，或按公网/局域网/Tailscale 向导接进你的服务器与显卡机；再点「授权 AI CLI」一键配好本机 CLI 与全局 Skill，以后部署、查端口、用显卡和管密码全交给 AI。'
+                            : '当前还没有设备接入。点右侧「+ 添加设备」接进你的服务器或显卡机（支持一键复制提示词让 AI 替你装好）；把 API Key 放进加密密码本，再点右上角「授权 AI CLI」即可让 Claude Code / Cursor 安全调度全部机器。'
+                          : desktop
+                            ? 'No devices connected yet. Click "+ Add Device" to connect this PC in one click or onboard a remote server/GPU box, then use "Authorize AI CLI" for one-click CLI & global Skill setup.'
+                            : 'No devices connected yet. Click "+ Add Device" to generate a one-click command or AI prompt for your server/GPU box, store keys in Vault, and connect your AI agent via MCP or CLI.'}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -2509,6 +2513,7 @@ export function App() {
               platform={platform}
               appMode={appMode}
               baseUrl={baseUrl}
+              activeToken={token}
               cloudUrlInput={cloudUrlInput}
               switchingMode={switchingMode}
               keepLocalAlive={keepLocalAlive}
@@ -2543,6 +2548,9 @@ export function App() {
         <AddDeviceModal
           api={api}
           apiBaseUrl={baseUrl}
+          locale={locale}
+          isDesktop={desktop}
+          onNotify={notify}
           onClose={() => setShowAddDevice(false)}
           onCreated={() => void refreshAll()}
         />

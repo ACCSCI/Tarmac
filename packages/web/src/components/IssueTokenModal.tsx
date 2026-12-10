@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Bot, Check, Copy, Cpu, Download, KeyRound, Terminal, X } from 'lucide-react';
 import type { SecretAccessMode, TokenAction } from '@tarmac/shared';
 import type { TarmacApi } from '../api.ts';
-import type { DesktopPlatform } from '../desktop.ts';
+import { configureCliProfile, type DesktopPlatform } from '../desktop.ts';
 import { CliSkillInstaller } from './CliSkillInstaller.tsx';
 
 const ALL_ACTIONS: TokenAction[] = ['read', 'deploy', 'exec', 'restart', 'task', 'fs'];
@@ -44,6 +44,7 @@ export function IssueTokenModal({
   const [localGuideMode, setLocalGuideMode] = useState(false);
   const [activeTab, setActiveTab] = useState<SnippetTab>('cli');
   const [copiedTab, setCopiedTab] = useState<SnippetTab | null>(null);
+  const [writingConfig, setWritingConfig] = useState(false);
 
   const toggleAction = (a: TokenAction) => {
     setActions((prev) => (prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a]));
@@ -255,6 +256,9 @@ export function IssueTokenModal({
                 locale={locale}
                 isDesktop={isDesktop}
                 platform={platform}
+                activeProfile={profileName}
+                activeUrl={effectiveUrl}
+                activeToken={issuedToken ?? undefined}
                 onNotify={onNotify}
               />
             ) : (
@@ -293,6 +297,44 @@ export function IssueTokenModal({
                 ) : null}
               </div>
               <div className="flex items-center gap-2">
+                {isDesktop && activeTab === 'cli' ? (
+                  <button
+                    type="button"
+                    disabled={writingConfig}
+                    onClick={async () => {
+                      setWritingConfig(true);
+                      try {
+                        const msg = await configureCliProfile({
+                          profile: profileName,
+                          url: effectiveUrl,
+                          token: issuedToken ?? undefined,
+                          setDefault: true,
+                        });
+                        onNotify?.(
+                          isZh
+                            ? `已写入本机 CLI 配置（${profileName}）`
+                            : `Saved CLI profile "${profileName}"`,
+                        );
+                        setError(null);
+                        if (!msg) return;
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setWritingConfig(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded bg-[#10B981] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {writingConfig
+                      ? isZh
+                        ? '写入中…'
+                        : 'Saving…'
+                      : isZh
+                        ? '一键写入本机配置（免敲命令）'
+                        : 'Save to Local CLI Config (1-Click)'}
+                  </button>
+                ) : null}
                 {activeTab !== 'install' ? (
                   <button
                     type="button"

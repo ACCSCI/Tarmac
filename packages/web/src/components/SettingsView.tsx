@@ -55,6 +55,7 @@ interface SettingsViewProps {
   platform: DesktopPlatform;
   appMode: AppMode | null;
   baseUrl: string;
+  activeToken?: string;
   cloudUrlInput: string;
   switchingMode: boolean;
   keepLocalAlive: boolean;
@@ -75,6 +76,7 @@ export function SettingsView({
   platform,
   appMode,
   baseUrl,
+  activeToken,
   cloudUrlInput,
   switchingMode,
   keepLocalAlive,
@@ -353,7 +355,15 @@ export function SettingsView({
               : 'Equip your terminal and local AI coding agents (Claude Code, Cursor, Codex, Antigravity) with Tarmac CLI & global Skill.'}
           </p>
         </div>
-        <CliSkillInstaller locale={locale} isDesktop={isDesktop} platform={platform} onNotify={onNotify} />
+        <CliSkillInstaller
+          locale={locale}
+          isDesktop={isDesktop}
+          platform={platform}
+          activeProfile={appMode === 'local' ? 'local' : 'cloud'}
+          activeUrl={baseUrl}
+          activeToken={activeToken}
+          onNotify={onNotify}
+        />
       </section>
 
       {/* About & Updates */}

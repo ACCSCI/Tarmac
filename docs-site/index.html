@@ -621,6 +621,7 @@
           <span>TARMAC</span>
         </a>
         <nav class="nav-links">
+          <a href="#scenarios" data-i18n="navScenarios">Pick Setup</a>
           <a href="#install" data-i18n="navInstall">Install</a>
           <a href="#quickstart" data-i18n="navGuide">How to Use</a>
           <a href="#architecture" data-i18n="navArch">Architecture</a>
@@ -654,14 +655,15 @@
             Unify your Linux servers, Windows desktops, and GPU boxes under one ultra-light control plane. Humans inspect telemetry and approve access; AI agents deploy, read logs, inject secrets, and run tasks over a single CLI & MCP.
           </p>
           <div style="display: flex; gap: 10px; flex-wrap: wrap">
-            <a href="#install" class="btn btn-primary" data-i18n="ctaInstall">One-Line Install</a>
+            <a href="#scenarios" class="btn btn-primary" data-i18n="ctaScenarios">Copy AI Setup Prompt</a>
+            <a href="#install" class="btn" data-i18n="ctaInstall">One-Line Install</a>
             <a
               href="https://github.com/ACCSCI/Tarmac#readme"
               target="_blank"
               rel="noreferrer"
               class="btn"
               data-i18n="ctaDocs"
-              >Deploy on Cloudflare Workers</a
+              >Docs</a
             >
           </div>
           <div class="hero-metrics">
@@ -700,6 +702,47 @@
             <button class="term-tab" data-demo="heal">04. self-heal</button>
           </div>
           <div class="term-body mono" id="termBody"></div>
+        </div>
+      </section>
+
+      <!-- VIBE CODING SCENARIO WIZARD (COPY AI PROMPT) -->
+      <section id="scenarios">
+        <div class="section-head">
+          <h2 data-i18n="scenTitle">New to servers? Pick your situation, copy 1 prompt to your AI.</h2>
+          <p data-i18n="scenSub">
+            Think of Tarmac as a remote control + encrypted vault for your AI coding agents. No DevOps background needed — paste the prompt into Cursor, Claude Code, or Antigravity and let it do the setup for you.
+          </p>
+        </div>
+
+        <div class="installer-card">
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 16px">
+            <div class="seg" id="scenSeg" style="flex-wrap: wrap">
+              <button type="button" class="active" data-scen="gpu" data-i18n="sTabGpu">1. Remote GPU Box (4060 Ti / 4090)</button>
+              <button type="button" data-scen="cf" data-i18n="sTabCf">2. Multi-Server Fleet ($0 CF)</button>
+              <button type="button" data-scen="local" data-i18n="sTabLocal">3. Single PC (Zero Plaintext .env)</button>
+              <button type="button" data-scen="vps" data-i18n="sTabVps">4. Own VPS (Docker / Bun)</button>
+              <button type="button" data-scen="add" data-i18n="sTabAdd">5. Connect Any New Machine</button>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr; gap: 14px">
+            <div style="border: 1px solid var(--border); border-radius: 8px; background: var(--bg); padding: 14px 16px">
+              <div id="scenTitleLine" style="font-size: 14px; font-weight: 600; color: var(--ink); margin-bottom: 4px"></div>
+              <div id="scenSummaryLine" style="font-size: 12.5px; color: var(--ink-2); line-height: 1.6"></div>
+            </div>
+
+            <div>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px">
+                <span style="font-size: 12px; color: var(--accent); font-weight: 600" data-i18n="scenPromptLabel">
+                  Copy &amp; paste this prompt into Claude Code / Cursor / Antigravity:
+                </span>
+                <button class="btn btn-primary" id="copyScenPromptBtn" type="button" style="font-size: 12px; padding: 5px 12px" data-i18n="copyScenPrompt">
+                  Copy AI Prompt
+                </button>
+              </div>
+              <pre class="cmd-box mono" id="scenPromptBox" style="margin: 0; font-size: 11.5px; line-height: 1.65; white-space: pre-wrap; display: block"></pre>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -933,6 +976,49 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
     <script>
       const I18N = {
         zh: {
+          navScenarios: '场景向导',
+          navInstall: '一键安装',
+          navGuide: '怎么用',
+          navArch: '架构',
+          navFeat: '核心能力',
+          navCompare: '对比',
+          ctaScenarios: '复制 AI 安装提示词',
+          scenTitle: '零基础也能用：选你的情况，复制一段话交给 AI 帮你配',
+          scenSub: '把 Tarmac 当成「AI 编程助手的跨设备遥控器 + 加密密码本」。不懂服务器/Tailscale 也没关系，把对应提示词粘给 Cursor / Claude Code / Antigravity，让 AI 替你搞定。',
+          sTabGpu: '① 远程用另一台机器的显卡',
+          sTabCf: '② 好多台服务器统一管（0 元上 CF）',
+          sTabLocal: '③ 只用本机（免登录防明文 .env）',
+          sTabVps: '④ 把控制面自建在 VPS 上',
+          sTabAdd: '⑤ 接任意一台新电脑 / 服务器',
+          scenPromptLabel: '没用桌面端或遇到远程机？直接复制下方提示词给 AI 编程助手，让它全程替你配：',
+          copyScenPrompt: '一键复制给 AI',
+          scenarios: {
+            gpu: {
+              title: '轻薄本写代码 + 远程调用家里/办公室 4060 Ti / 4090 显卡机',
+              summary: '• 有桌面端：在两台机器打开「添加设备」点一键接入，即可直接调度显卡；\n• 无桌面端：把下面提示词发给 AI（它会在显卡机装好 Agent，并用 Tailscale/局域网打通直连，以后随时帮你查哪张卡显存最空、部署推理/生图服务或远程跑训练）。',
+              prompt: '我想用现在这台电脑写代码，但需要远程调用我另一台带 NVIDIA 显卡的电脑/服务器（比如跑大模型、ComfyUI 或训练脚本）。请帮我用 Tarmac（https://github.com/ACCSCI/Tarmac）接通它：\n1. 先问我这台显卡机是 Windows 还是 Linux，以及当前能不能通过 SSH 或在它桌面上操作；\n2. 如果两台机器不在同一个 Wi-Fi 且我没用过内网穿透，先教我 2 分钟装好免费的 Tailscale；\n3. 帮我把显卡机注册进 Tarmac 并通过 install-agent.sh / install-agent.ps1 装好开机自启与 8788 防火墙；\n4. 验证控制面已实时采集到它的显卡型号和剩余显存，并帮我测通一条远程 nvidia-smi 执行命令。'
+            },
+            local: {
+              title: '只用自己这一台电脑：打开桌面端即用，零服务器、零命令行、零明文 .env',
+              summary: '• 有桌面端：打开选「本机模式」→ 在设置里点「一键全部配置 (CLI + Skill + 自动绑定本机)」即可，全程不用敲任何命令！\n• 纯命令行/AI：复制下方提示词发给 AI，让它把 API Key 存进加密密码本并用 --secret-ref 注入运行。',
+              prompt: '我想只在本机使用 Tarmac 作为「本地服务托管 + 加密密码本 + AI 运维助手」。请帮我：\n1. 启动或连接 Tarmac 本机模式（127.0.0.1:19787 免登录），安装 tarmac CLI 与全局 Agent Skill；\n2. 运行 tarmac auth profiles --json 验证本机工作区已连通；\n3. 教我如何把一个 API Key 存进 Tarmac 密码本并用 `--secret-ref` 跑通命令，以后本项目不再放明文 .env。'
+            },
+            cf: {
+              title: '我有好多台不同系统的服务器/电脑，想要一个 0 元公网中控台（推荐 Cloudflare）',
+              summary: '• 控制面：Cloudflare Workers 负责面板、登录验证码、密码本和邮箱告警（免费额度完全够用，大文件与日志不经过 CF）；\n• 混合设备：Linux VPS（公网 IP）、Windows 台式机（Tailscale/局域网）、Mac 笔记本全能混管，一键把提示词丢给 AI 就能自动建好 D1 与 Workers。',
+              prompt: '我有好多台不同系统的服务器/电脑需要统一管理，请按仓库 https://github.com/ACCSCI/Tarmac 帮我把控制面免费部署到我自己的 Cloudflare 账号：\n1. 先检查当前目录和 wrangler 登录状态（未登录时引导我 `npx wrangler login`）；\n2. 安装依赖并构建前端（`pnpm install && pnpm --filter @tarmac/web build`）；\n3. 创建 D1 数据库，把 `packages/core/wrangler.jsonc` 复制为 gitignored 的 `packages/core/wrangler.local.jsonc` 填入 database_id 和我提供的域名（绝不把私人域名提交进 git），设置 `MASTER_KEY` 并执行 `npx wrangler deploy -c wrangler.local.jsonc`；\n4. 部署完带我打开网页完成首次邮箱初始化，并在桌面端或 CLI 完成云端授权（随后我可以逐台把 Linux/Windows/Mac 接进来）。'
+            },
+            vps: {
+              title: '已经有一台 VPS，想把控制面和数据完全留在自己服务器上',
+              summary: '只需要最低配 1核512M 机器即可，支持 Docker Compose 一键跑起或 Bun 单进程运行，自带 Web 面板和 SQLite 数据库。',
+              prompt: '我想把 Tarmac 控制面部署到我自己的 VPS 上。请根据仓库 https://github.com/ACCSCI/Tarmac：\n1. 先问我 VPS 的登录方式（SSH 地址）以及希望用 Docker Compose（`deploy/docker-compose.yml`）还是 Bun 直接运行；\n2. 帮我生成随机 `TARMAC_MASTER_KEY`、构建前端并启动服务（监听 8787）；\n3. 如需域名 HTTPS 访问，帮我配好 Caddy 或 Nginx 反向代理；\n4. 带我完成管理员邮箱首登，并把我当前电脑的 CLI / 桌面端连上这个控制面。'
+            },
+            add: {
+              title: '把任意一台新电脑 / 服务器加进来（有桌面端直接点按钮；无桌面端给 AI 提示词）',
+              summary: '• 当前这台电脑装了 Tarmac 桌面端：点「+ 添加设备」→ 顶部「一键把当前这台电脑接入 Tarmac」直接完成！\n• 要接入另一台服务器或朋友电脑：在面板点「+ 添加设备」按公网 IP / 局域网 / Tailscale / CF Tunnel 四选一填写，直接把生成的 AI 提示词粘给 AI 即可自动安装。',
+              prompt: '我想把一台新的电脑或服务器接入我的 Tarmac 控制面。请先问我 3 个简单问题（不要问复杂术语）：\n1. 这台机器是 Linux、Windows 还是 macOS？\n2. 我平时能通过 SSH 还是直接在它桌面上敲命令操作它？\n3. 它属于哪种网络：有公网 IP 的云服务器 / 和我当前电脑在同一 Wi-Fi / 跨外网的家里电脑（如果是家里电脑但没听过 Tailscale，先用大白话教我 2 分钟装好免费 Tailscale 或 Cloudflare Tunnel）。\n拿到答案后，请用 `tarmac devices register` 注册设备，执行 `install-agent.sh` / `install-agent.ps1` 安装开机自启并放行 8788，最后跑一条测试命令验证在线与 GPU/端口信息正常。'
+            }
+          },
           navInstall: '一键安装',
           navGuide: '怎么用',
           navArch: '架构',
@@ -954,10 +1040,10 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
           modeSkill: '仅安装 Agent Skill',
           skillHint: '自动写入 ~/.agents/skills/tarmac/SKILL.md 并同步链接到 ~/.claude/skills/tarmac，安装后全部项目的 AI Agent 开箱可识别 Tarmac。',
           agentPrompt: '本项目已接入 Tarmac（tarmac MCP / CLI 全命令支持 --json）。当需要查看本机或服务器状态、排查端口占用、部署或重启服务、查看日志、通过 --secret-ref 注入密码本密钥或 SSH 连算力机时，请优先使用 tarmac MCP 工具或 CLI（支持 --profile local 与 --profile cloud）。',
-          eyebrow: 'AGENT 时代的统一设备控制面',
-          heroTitle: '为你的每一台设备与 AI Agent 打造的统一停机坪。',
+          eyebrow: 'AI 编程时代的跨设备遥控器',
+          heroTitle: '给你的 AI 编程助手，配一个管好所有电脑与服务器的遥控器。',
           heroLead:
-            '把 Linux 服务器、Windows 台式机与 GPU 算力机纳入同一个极轻控制面。人类看仪表盘与一键批准授权，AI 通过单一 CLI 与 MCP 跨机部署、排错、注入密钥与跑任务。',
+            '手里有电脑、VPS、显卡台式机但不想学一堆运维、不想手贴明文 .env？Tarmac 帮你的 AI 助手安全查看端口、部署重启服务、隔离保存密码、跨机调用显卡，人类只需在面板看状态和点「批准」。',
           ctaInstall: '选路径一键安装',
           ctaDocs: '部署到 Cloudflare Workers',
           m1: 'Workers CPU 耗时',
@@ -996,6 +1082,49 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
           ],
         },
         en: {
+          navScenarios: 'Pick Setup',
+          navInstall: 'Install',
+          navGuide: 'How to Use',
+          navArch: 'Architecture',
+          navFeat: 'Capabilities',
+          navCompare: 'Compare',
+          ctaScenarios: 'Copy AI Setup Prompt',
+          scenTitle: 'New to servers? Pick your scenario, copy 1 prompt to your AI.',
+          scenSub: 'Think of Tarmac as a remote control + encrypted vault for your AI coding agents. No DevOps background required — paste the matching prompt into Cursor, Claude Code, or Antigravity and let your AI handle the setup.',
+          sTabGpu: '1. Remote GPU Box',
+          sTabCf: '2. Multi-Server ($0 CF)',
+          sTabLocal: '3. Only This PC (Local)',
+          sTabVps: '4. Own VPS (Docker / Bun)',
+          sTabAdd: '5. Connect New Machine',
+          scenPromptLabel: 'No Desktop GUI or configuring a remote machine? Copy & paste this prompt into Claude Code / Cursor / Antigravity:',
+          copyScenPrompt: 'Copy AI Prompt',
+          scenarios: {
+            gpu: {
+              title: 'Code on your laptop while using a 4060 Ti / 4090 GPU PC elsewhere',
+              summary: '• With Desktop GUI: click "+ Add Device" → one-click connect on the GPU PC;\n• Without GUI: paste this prompt to your AI — it installs the agent, sets up free Tailscale/LAN if needed, streams GPU VRAM, and deploys inference/training jobs directly.',
+              prompt: 'I want to code on my laptop while using an NVIDIA GPU PC/server elsewhere (e.g. for LLMs, ComfyUI, or training scripts). Please connect it with Tarmac (https://github.com/ACCSCI/Tarmac):\n1. Ask whether the GPU machine is Windows or Linux and how I access it (SSH or local terminal);\n2. If both machines are on different networks and I have never used Tailscale, walk me through installing free Tailscale in 2 minutes;\n3. Register the GPU machine (`tarmac devices register`), run `install-agent.sh` or `install-agent.ps1` with port 8788 open and auto-start enabled;\n4. Verify the dashboard reports its GPU model & free VRAM, and test a remote `nvidia-smi` command.'
+            },
+            local: {
+              title: 'Single PC only: Desktop GUI one-click Local Mode — zero server, zero terminal',
+              summary: '• With Desktop GUI: open Local Mode → click "One-Click Setup (CLI + Skill + Config)" in Settings — zero commands needed!\n• No GUI: paste this prompt to your AI to avoid plaintext .env keys via Vault `--secret-ref`.',
+              prompt: 'I want to use Tarmac only on this computer as a local service supervisor + encrypted vault + AI ops helper. Please:\n1. Help me launch Tarmac Desktop in Local Mode (zero sign-in) and install the `tarmac` CLI + global Agent Skill;\n2. Verify `tarmac auth profiles --json` connects locally without a token;\n3. Show me how to save a sample secret into Tarmac Vault and run a command with `--secret-ref` so this project stays free of plaintext `.env` files.'
+            },
+            cf: {
+              title: 'Manage multiple PCs / VPS / GPU boxes for $0 on Cloudflare Workers',
+              summary: 'Cloudflare acts as your lightweight control tower (login codes, device registry, encrypted Vault, email alerts). Logs, files, and deployments flow directly between your laptop and machines — so free tier limits go far.',
+              prompt: 'I have multiple servers and computers to manage and want to deploy the Tarmac control plane to my own Cloudflare account for free using https://github.com/ACCSCI/Tarmac. Please:\n1. Check my local tools and wrangler login status (help me run `npx wrangler login` if needed);\n2. Run `pnpm install && pnpm --filter @tarmac/web build`;\n3. Create a D1 database, copy `packages/core/wrangler.jsonc` to gitignored `packages/core/wrangler.local.jsonc` with my database_id and domain (never commit personal domains), set `MASTER_KEY`, and run `npx wrangler deploy -c wrangler.local.jsonc`;\n4. Walk me through opening the URL to finish the first-time Super Admin email check and connect my Desktop GUI or CLI (`tarmac auth login --profile cloud`).'
+            },
+            vps: {
+              title: 'Self-host on your own VPS (512MB RAM is plenty)',
+              summary: 'Keep everything on your own server via Docker Compose or a single Bun process with SQLite and the built-in web dashboard.',
+              prompt: 'I want to deploy the Tarmac control plane onto my own VPS using https://github.com/ACCSCI/Tarmac. Please:\n1. Ask me for the VPS SSH address and whether I prefer Docker Compose (`deploy/docker-compose.yml`) or single-process Bun;\n2. Generate a strong random `TARMAC_MASTER_KEY`, build the web UI, and start the server on port 8787;\n3. Optionally configure HTTPS via Caddy or Nginx reverse proxy;\n4. Walk me through first-time admin verification and logging in my local `tarmac` CLI.'
+            },
+            add: {
+              title: 'Connect any new PC or server (1-click in Desktop GUI, or AI prompt remotely)',
+              summary: '• With Desktop GUI on that PC: click "+ Add Device" → "Connect This PC in One Click";\n• Remote server: pick Public IP / Same Wi-Fi / Tailscale / Cloudflare Tunnel (or leave blank to auto-detect) and paste the generated AI prompt.',
+              prompt: 'I want to connect a new PC or server into my Tarmac control plane. Please ask me 3 simple questions first:\n1. Is the machine Linux, Windows, or macOS?\n2. Can I access it via SSH or run a command directly on its terminal?\n3. What network is it on: a VPS with a public IP, a computer on my same Wi-Fi, or a home PC across the internet? (If it is a home PC and I have never used Tailscale, briefly explain and show me how to install free Tailscale or Cloudflare Tunnel first.)\nOnce answered, register the device with `tarmac devices register`, run `install-agent.sh` or `install-agent.ps1` for auto-start + port 8788 firewall setup, and run one test command to confirm it is online.'
+            }
+          },
           navInstall: 'Install',
           navGuide: 'How to Use',
           navArch: 'Architecture',
@@ -1017,10 +1146,10 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
           modeSkill: 'Agent Skill Only',
           skillHint: 'Writes ~/.agents/skills/tarmac/SKILL.md and links ~/.claude/skills/tarmac so agents discover Tarmac across all local projects.',
           agentPrompt: 'Use Tarmac (`tarmac` MCP tools or `tarmac ... --json` CLI) to inspect local/remote hosts, ports, deploy/restart services, tail logs, inject Vault secrets via `--secret-ref`, or SSH into compute nodes. Supports both `--profile local` and `--profile cloud`.',
-          eyebrow: 'AGENT-FIRST FLEET CONTROL PLANE',
-          heroTitle: 'One runway for every machine you own — built for AI agents.',
+          eyebrow: 'REMOTE CONTROL FOR YOUR AI AGENTS',
+          heroTitle: 'One simple remote control for every PC & server your AI uses.',
           heroLead:
-            'Unify your Linux servers, Windows desktops, and GPU boxes under one ultra-light control plane. Humans inspect telemetry and approve access; AI agents deploy, read logs, inject secrets, and run tasks over a single CLI & MCP.',
+            'Have a laptop, a VPS, or a home GPU box — and zero desire to learn DevOps or paste plaintext .env keys? Tarmac lets your AI inspect ports, deploy & auto-heal apps, inject encrypted secrets, and use remote GPUs while you stay in charge.',
           ctaInstall: 'One-Line Install',
           ctaDocs: 'Deploy on Cloudflare Workers',
           m1: 'Workers CPU',
@@ -1097,6 +1226,7 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
       let locale = (localStorage.getItem('tarmac_site_lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en')) === 'zh' ? 'zh' : 'en';
       let theme = localStorage.getItem('tarmac_site_theme') || 'dark';
       let currentMode = 'all';
+      let currentScen = 'gpu';
       let currentOs = navigator.userAgent.toLowerCase().includes('win') ? 'win' : 'unix';
 
       const osPresets = {
@@ -1107,6 +1237,17 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
       function applyTheme() {
         document.documentElement.setAttribute('data-theme', theme);
         document.getElementById('themeBtn').textContent = theme === 'dark' ? '☀' : '☾';
+      }
+
+      function renderScenario() {
+        const scen = I18N[locale].scenarios?.[currentScen];
+        if (!scen) return;
+        const tEl = document.getElementById('scenTitleLine');
+        const sEl = document.getElementById('scenSummaryLine');
+        const pEl = document.getElementById('scenPromptBox');
+        if (tEl) tEl.textContent = scen.title;
+        if (sEl) sEl.innerHTML = scen.summary.replace(/\n/g, '<br/>');
+        if (pEl) pEl.textContent = scen.prompt;
       }
 
       function renderInstallCmd() {
@@ -1179,6 +1320,8 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
               `<tr><td>${row[0]}</td><td class="yes">${row[1]}</td><td>${row[2]}</td><td>${row[3]}</td><td>${row[4]}</td></tr>`,
           )
           .join('');
+
+        renderScenario();
       }
 
       document.getElementById('langBtn').onclick = () => {
@@ -1191,6 +1334,20 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
         theme = theme === 'dark' ? 'light' : 'dark';
         localStorage.setItem('tarmac_site_theme', theme);
         applyTheme();
+      };
+
+      document.getElementById('scenSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        currentScen = btn.dataset.scen;
+        document.querySelectorAll('#scenSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+        renderScenario();
+      });
+
+      document.getElementById('copyScenPromptBtn').onclick = async () => {
+        const text = I18N[locale].scenarios?.[currentScen]?.prompt || '';
+        await navigator.clipboard.writeText(text);
+        await flashCopy(document.getElementById('copyScenPromptBtn'), I18N[locale].copyScenPrompt);
       };
 
       document.getElementById('modeSeg').addEventListener('click', (e) => {

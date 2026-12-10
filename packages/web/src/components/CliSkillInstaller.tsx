@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { Locale } from '../i18n.ts';
 import {
+  configureCliProfile,
   getCliSkillStatus,
   installAgentSkill,
   installTarmacCli,
@@ -35,12 +36,18 @@ export function CliSkillInstaller({
   isDesktop,
   platform,
   compact = false,
+  activeProfile,
+  activeUrl,
+  activeToken,
   onNotify,
 }: {
   locale: Locale;
   isDesktop: boolean;
   platform: DesktopPlatform;
   compact?: boolean;
+  activeProfile?: 'local' | 'cloud';
+  activeUrl?: string;
+  activeToken?: string;
   onNotify?: (msg: string) => void;
 }) {
   const isZh = locale === 'zh';
@@ -117,10 +124,24 @@ export function CliSkillInstaller({
       setStatus(cliRes.status);
       const skillRes = await installAgentSkill();
       setStatus(skillRes.status);
+      let boundProfileMsg = '';
+      if (activeProfile && activeUrl) {
+        try {
+          await configureCliProfile({
+            profile: activeProfile,
+            url: activeUrl,
+            token: activeProfile === 'local' ? undefined : activeToken,
+            setDefault: true,
+          });
+          boundProfileMsg = isZh ? ` + 已绑定 ${activeProfile} 配置` : ` + bound ${activeProfile} profile`;
+        } catch {
+          // Non-fatal if token isn't issued yet
+        }
+      }
       onNotify?.(
         isZh
-          ? '已一键完成本机 Tarmac CLI 与全局 Agent Skill 安装'
-          : 'Installed Tarmac CLI and global Agent Skill',
+          ? `已一键完成本机 Tarmac CLI 与全局 Skill 配置${boundProfileMsg}`
+          : `Configured local Tarmac CLI & global Skill${boundProfileMsg}`,
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -181,11 +202,11 @@ export function CliSkillInstaller({
                     : 'Installing…'
                   : bothReady
                     ? isZh
-                      ? '一键更新全部 (CLI + Skill)'
-                      : 'Update Both (CLI + Skill)'
+                      ? '一键更新全部 (CLI + Skill + 本机配置)'
+                      : 'Update All (CLI + Skill + Config)'
                     : isZh
-                      ? '一键全部安装 (CLI + Skill)'
-                      : 'Install Both (CLI + Skill)'}
+                      ? '一键全部配置 (CLI + Skill + 本机配置)'
+                      : 'One-Click Setup (CLI + Skill + Config)'}
               </button>
             </div>
           </div>
