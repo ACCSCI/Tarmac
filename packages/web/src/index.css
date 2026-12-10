@@ -73,3 +73,19 @@
     linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
   background-size: 32px 32px;
 }
+
+@keyframes tarmac-marquee {
+  0%, 15% {
+    transform: translateX(0);
+  }
+  75%, 90% {
+    transform: translateX(var(--marquee-shift, 0px));
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.tarmac-marquee-active {
+  animation: tarmac-marquee var(--marquee-duration, 4s) ease-in-out infinite;
+}

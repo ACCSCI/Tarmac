@@ -14,7 +14,7 @@ import {
 import { resolveConfig } from './config.ts';
 
 const PROTOCOL_VERSION = '2024-11-05';
-const SERVER_INFO = { name: 'tarmac-mcp', version: '0.2.0' };
+const SERVER_INFO = { name: 'tarmac-mcp', version: '0.2.1' };
 
 interface McpTool {
   name: string;

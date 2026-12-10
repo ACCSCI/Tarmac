@@ -515,7 +515,12 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   });
 
   let betterAuthInstance: TarmacBetterAuth | null = options.betterAuth ?? null;
-  if (!betterAuthInstance) {
+  let betterAuthInitialized = Boolean(options.betterAuth);
+
+  /** Lazily initialize Better Auth so heartbeats and token API calls do not pay Worker CPU cost. */
+  const getBetterAuth = (): TarmacBetterAuth | null => {
+    if (betterAuthInitialized) return betterAuthInstance;
+    betterAuthInitialized = true;
     try {
       betterAuthInstance = createBetterAuth({
         db,
@@ -528,7 +533,8 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     } catch {
       betterAuthInstance = null;
     }
-  }
+    return betterAuthInstance;
+  };
 
   const notify = async (
     msg: NotificationMessage,
@@ -618,72 +624,74 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     }),
   );
 
-  if (betterAuthInstance) {
-    const ba = betterAuthInstance;
-    const allowedSet = new Set(
-      (options.allowedEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
-    );
-    app.on(['GET', 'POST'], '/api/auth/*', async (c) => {
-      const isSendOtp = c.req.method === 'POST' && c.req.path.endsWith('/send-verification-otp');
-      const isSignInOtp = c.req.method === 'POST' && c.req.path.endsWith('/sign-in/email-otp');
-      let requestEmail = '';
+  const allowedSet = new Set(
+    (options.allowedEmails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean),
+  );
+  app.on(['GET', 'POST'], '/api/auth/*', async (c) => {
+    const ba = getBetterAuth();
+    if (!ba) {
+      return c.json({ error: 'Authentication is not configured' }, 503);
+    }
 
-      if (isSendOtp || isSignInOtp) {
-        const cloned = c.req.raw.clone();
-        const body = (await cloned.json().catch(() => ({}))) as { email?: string };
-        requestEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        if (!requestEmail) {
-          return c.json({ error: 'Email is required' }, 400);
-        }
+    const isSendOtp = c.req.method === 'POST' && c.req.path.endsWith('/send-verification-otp');
+    const isSignInOtp = c.req.method === 'POST' && c.req.path.endsWith('/sign-in/email-otp');
+    let requestEmail = '';
 
-        const userCount = await getUserCount();
-        if (userCount === 0) {
-          // First-time setup: allow initial super admin (still respect explicit env allowlist if set)
-          if (allowedSet.size > 0 && !allowedSet.has(requestEmail)) {
-            return c.json({ error: 'This email address is not allowed to initialize Tarmac' }, 403);
-          }
-        } else {
-          // System already initialized: only invited & enabled users may sign in
-          const existingUser = await db.queryOne<TarmacUserRow>(
-            'SELECT * FROM tarmac_users WHERE email = ?',
-            [requestEmail],
-          );
-          if (!existingUser) {
-            return c.json({ error: 'Account not found. Ask a super admin to add your email.' }, 403);
-          }
-          if (existingUser.enabled !== 1) {
-            return c.json({ error: 'This account has been disabled.' }, 403);
-          }
-        }
+    if (isSendOtp || isSignInOtp) {
+      const cloned = c.req.raw.clone();
+      const body = (await cloned.json().catch(() => ({}))) as { email?: string };
+      requestEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      if (!requestEmail) {
+        return c.json({ error: 'Email is required' }, 400);
       }
 
-      const res = await ba.handler(c.req.raw);
-
-      // Promote first verified email to super_admin automatically
-      if (isSignInOtp && res.ok && requestEmail) {
-        const userCount = await getUserCount();
-        if (userCount === 0) {
-          const ts = nowIso();
-          await db.run(
-            `INSERT OR IGNORE INTO tarmac_users (email, role, enabled, invited_by, created_at, updated_at)
-             VALUES (?, 'super_admin', 1, NULL, ?, ?)`,
-            [requestEmail, ts, ts],
-          );
-          await writeAudit(db, {
-            tokenId: `setup_${requestEmail}`,
-            tokenName: requestEmail,
-            action: 'setup.complete',
-            resourceType: 'user',
-            resourceId: requestEmail,
-            status: 'success',
-            detail: { role: 'super_admin' },
-          });
+      const userCount = await getUserCount();
+      if (userCount === 0) {
+        // First-time setup: allow initial super admin (still respect explicit env allowlist if set)
+        if (allowedSet.size > 0 && !allowedSet.has(requestEmail)) {
+          return c.json({ error: 'This email address is not allowed to initialize Tarmac' }, 403);
+        }
+      } else {
+        // System already initialized: only invited & enabled users may sign in
+        const existingUser = await db.queryOne<TarmacUserRow>(
+          'SELECT * FROM tarmac_users WHERE email = ?',
+          [requestEmail],
+        );
+        if (!existingUser) {
+          return c.json({ error: 'Account not found. Ask a super admin to add your email.' }, 403);
+        }
+        if (existingUser.enabled !== 1) {
+          return c.json({ error: 'This account has been disabled.' }, 403);
         }
       }
+    }
 
-      return res;
-    });
-  }
+    const res = await ba.handler(c.req.raw);
+
+    // Promote first verified email to super_admin automatically
+    if (isSignInOtp && res.ok && requestEmail) {
+      const userCount = await getUserCount();
+      if (userCount === 0) {
+        const ts = nowIso();
+        await db.run(
+          `INSERT OR IGNORE INTO tarmac_users (email, role, enabled, invited_by, created_at, updated_at)
+           VALUES (?, 'super_admin', 1, NULL, ?, ?)`,
+          [requestEmail, ts, ts],
+        );
+        await writeAudit(db, {
+          tokenId: `setup_${requestEmail}`,
+          tokenName: requestEmail,
+          action: 'setup.complete',
+          resourceType: 'user',
+          resourceId: requestEmail,
+          status: 'success',
+          detail: { role: 'super_admin' },
+        });
+      }
+    }
+
+    return res;
+  });
 
   const isPublicPath = (path: string): boolean =>
     path === '/api/v1/health' ||
@@ -744,8 +752,9 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       return;
     }
 
-    if (betterAuthInstance) {
-      const session = await betterAuthInstance.api.getSession({
+    const ba = !localMode && c.req.header('cookie') ? getBetterAuth() : null;
+    if (ba) {
+      const session = await ba.api.getSession({
         headers: c.req.raw.headers,
       });
       if (session?.user) {
@@ -854,7 +863,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   // ---- System ----
 
   app.get('/api/v1/health', (c) =>
-    c.json({ ok: true, runtime, version: '0.2.0', now: nowIso() }),
+    c.json({ ok: true, runtime, version: '0.2.1', now: nowIso() }),
   );
 
   app.get('/api/v1/setup/status', async (c) => {

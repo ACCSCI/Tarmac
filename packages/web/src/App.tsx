@@ -4,6 +4,7 @@ import {
   Bell,
   BookOpen,
   Box,
+  ChevronRight,
   Clock,
   Cloud,
   Download,
@@ -57,6 +58,8 @@ import { AddDeviceModal } from './components/AddDeviceModal.tsx';
 import { AuthorizeDeviceView } from './components/AuthorizeDeviceView.tsx';
 import { SpotlightTour } from './components/SpotlightTour.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { DeviceDetailView } from './components/DeviceDetailView.tsx';
+import { ServiceDetailView } from './components/ServiceDetailView.tsx';
 import { createTarmacAuthClient } from './authClient.ts';
 import { getCopy, getInitialLocale, saveLocale, type Locale } from './i18n.ts';
 import {
@@ -87,6 +90,7 @@ import {
 } from './desktop.ts';
 
 type NavTab = 'overview' | 'devices' | 'services' | 'tasks' | 'vault' | 'tokens' | 'users' | 'alerts' | 'audit' | 'settings';
+type DetailTarget = { kind: 'device'; id: string } | { kind: 'service'; id: string };
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -127,6 +131,8 @@ export function App() {
   const [connecting, setConnecting] = useState(false);
 
   const [tab, setTab] = useState<NavTab>('overview');
+  const [detailStack, setDetailStack] = useState<DetailTarget[]>([]);
+  const activeDetail = detailStack.length > 0 ? detailStack[detailStack.length - 1] ?? null : null;
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [services, setServices] = useState<ServiceRecord[]>([]);
@@ -231,6 +237,31 @@ export function App() {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2800);
   };
+
+  const navigateTab = useCallback((nextTab: NavTab) => {
+    setDetailStack([]);
+    setTab(nextTab);
+  }, []);
+
+  const openDeviceDetail = useCallback((deviceId: string) => {
+    setDetailStack((prev) => {
+      const top = prev[prev.length - 1];
+      if (top?.kind === 'device' && top.id === deviceId) return prev;
+      return [...prev, { kind: 'device', id: deviceId }];
+    });
+  }, []);
+
+  const openServiceDetail = useCallback((serviceId: string) => {
+    setDetailStack((prev) => {
+      const top = prev[prev.length - 1];
+      if (top?.kind === 'service' && top.id === serviceId) return prev;
+      return [...prev, { kind: 'service', id: serviceId }];
+    });
+  }, []);
+
+  const popDetail = useCallback(() => {
+    setDetailStack((prev) => prev.slice(0, -1));
+  }, []);
 
   const refreshAll = useCallback(async () => {
     if (!api) return;
@@ -1304,19 +1335,19 @@ export function App() {
             </div>
             <div className="leading-tight">
               <div className="text-sm font-semibold tracking-tight">TARMAC</div>
-              <div className="font-mono text-[10px] text-[var(--ink-muted)]">APRON v0.1</div>
+              <div className="font-mono text-[10px] text-[var(--ink-muted)]">APRON v0.2</div>
             </div>
           </div>
         ) : null}
 
         <nav className="flex-1 space-y-0.5 p-2.5">
           {navItems.map((item) => {
-            const active = tab === item.id;
+            const active = !activeDetail && tab === item.id;
             return (
               <button
                 key={item.id}
                 data-tour={`nav-${item.id}`}
-                onClick={() => setTab(item.id)}
+                onClick={() => navigateTab(item.id)}
                 className={`flex w-full items-center justify-between rounded px-2.5 py-2 text-xs font-medium transition-colors ${
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
@@ -1509,7 +1540,87 @@ export function App() {
         </header>
 
         <main className="flex-1 overflow-y-auto p-6">
-          {tab === 'overview' ? (
+          {activeDetail?.kind === 'device' ? (() => {
+            const targetDevice = devices.find((d) => d.id === activeDetail.id || d.name === activeDetail.id);
+            if (!targetDevice) {
+              return (
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-6 space-y-3 text-xs">
+                  <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                    {locale === 'zh' ? '未找到该设备' : 'Device not found'} ({activeDetail.id})
+                  </div>
+                  <button
+                    type="button"
+                    onClick={popDetail}
+                    className="rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-1.5 text-[var(--ink-primary)]"
+                  >
+                    {locale === 'zh' ? '← 返回' : '← Back'}
+                  </button>
+                </div>
+              );
+            }
+            const prevTarget = detailStack.length > 1 ? detailStack[detailStack.length - 2] : null;
+            const backLabel = prevTarget
+              ? (locale === 'zh' ? '← 返回上一页' : '← Back')
+              : (locale === 'zh' ? `返回${navItems.find((n) => n.id === tab)?.label ?? ''}` : `Back to ${navItems.find((n) => n.id === tab)?.label ?? tab}`);
+            return (
+              <DeviceDetailView
+                device={targetDevice}
+                services={services}
+                tasks={tasks}
+                alerts={alerts}
+                api={api}
+                locale={locale}
+                canBackLabel={backLabel}
+                onBack={popDetail}
+                onSelectService={openServiceDetail}
+                onRefresh={refreshAll}
+                onDeleted={popDetail}
+                onNotify={notify}
+              />
+            );
+          })() : null}
+
+          {activeDetail?.kind === 'service' ? (() => {
+            const targetService = services.find((s) => s.id === activeDetail.id || s.name === activeDetail.id);
+            if (!targetService) {
+              return (
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-6 space-y-3 text-xs">
+                  <div className="text-sm font-semibold text-[var(--ink-primary)]">
+                    {locale === 'zh' ? '未找到该服务' : 'Service not found'} ({activeDetail.id})
+                  </div>
+                  <button
+                    type="button"
+                    onClick={popDetail}
+                    className="rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-1.5 text-[var(--ink-primary)]"
+                  >
+                    {locale === 'zh' ? '← 返回' : '← Back'}
+                  </button>
+                </div>
+              );
+            }
+            const hostDevice = devices.find((d) => d.id === targetService.deviceId);
+            const prevTarget = detailStack.length > 1 ? detailStack[detailStack.length - 2] : null;
+            const backLabel = prevTarget
+              ? (locale === 'zh' ? '← 返回上一页' : '← Back')
+              : (locale === 'zh' ? `返回${navItems.find((n) => n.id === tab)?.label ?? ''}` : `Back to ${navItems.find((n) => n.id === tab)?.label ?? tab}`);
+            return (
+              <ServiceDetailView
+                service={targetService}
+                device={hostDevice}
+                alerts={alerts}
+                api={api}
+                locale={locale}
+                canBackLabel={backLabel}
+                onBack={popDetail}
+                onSelectDevice={openDeviceDetail}
+                onRefresh={refreshAll}
+                onDeleted={popDetail}
+                onNotify={notify}
+              />
+            );
+          })() : null}
+
+          {!activeDetail && tab === 'overview' ? (
             <div className="space-y-6">
               {devices.length === 0 ? (
                 <div className="rounded-xl border border-[#F59E0B]/35 bg-[var(--bg-panel)] p-5 shadow-sm">
@@ -1552,125 +1663,236 @@ export function App() {
               ) : null}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
                 {[
-                  { label: t.cards.devices, value: overview?.counts.devicesTotal ?? 0, sub: `${overview?.counts.devicesOnline ?? 0} ${t.cards.onlineNow}` },
-                  { label: t.cards.services, value: overview?.counts.servicesTotal ?? 0, sub: `${overview?.counts.servicesUnhealthy ?? 0} ${t.cards.unhealthy}` },
-                  { label: t.cards.secrets, value: overview?.counts.secretsTotal ?? 0, sub: t.cards.encrypted },
-                  { label: t.cards.tokens, value: overview?.counts.tokensActive ?? 0, sub: t.cards.directAuth },
+                  { label: t.cards.devices, value: overview?.counts.devicesTotal ?? 0, sub: `${overview?.counts.devicesOnline ?? 0} ${t.cards.onlineNow}`, nav: 'devices' as NavTab },
+                  { label: t.cards.services, value: overview?.counts.servicesTotal ?? 0, sub: `${overview?.counts.servicesUnhealthy ?? 0} ${t.cards.unhealthy}`, nav: 'services' as NavTab },
+                  { label: t.cards.secrets, value: overview?.counts.secretsTotal ?? 0, sub: t.cards.encrypted, nav: 'vault' as NavTab },
+                  { label: t.cards.tokens, value: overview?.counts.tokensActive ?? 0, sub: t.cards.directAuth, nav: 'tokens' as NavTab },
                 ].map((card) => (
-                  <div key={card.label} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4">
+                  <button
+                    key={card.label}
+                    type="button"
+                    onClick={() => navigateTab(card.nav)}
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4 text-left transition-colors hover:border-[var(--accent)]/50"
+                  >
                     <div className="text-xs text-[var(--ink-secondary)]">{card.label}</div>
                     <div className="mt-1.5 font-mono text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">
                       {card.value}
                     </div>
                     <div className="mt-1 text-[11px] text-[var(--ink-muted)]">{card.sub}</div>
-                  </div>
+                  </button>
                 ))}
               </div>
 
               <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-                <section className="space-y-3 lg:col-span-2">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold">{t.overview.fleetStatus}</h2>
-                    <button onClick={() => setTab('devices')} className="text-xs text-[var(--accent)] hover:underline">
-                      {t.overview.manageAll}
-                    </button>
-                  </div>
-                  {devices.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel)]/70 p-8 text-center text-xs text-[var(--ink-secondary)]">
-                      {t.overview.emptyDevices}
+                <section className="space-y-4 lg:col-span-2">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-semibold">{t.overview.fleetStatus}</h2>
+                      <button onClick={() => navigateTab('devices')} className="text-xs text-[var(--accent)] hover:underline">
+                        {t.overview.manageAll}
+                      </button>
                     </div>
-                  ) : (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      {devices.map((d) => {
-                        const primaryDisk = d.metrics?.disks[0];
-                        return (
-                          <div key={d.id} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4 space-y-3">
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-semibold text-sm">{d.name}</span>
-                                  <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                                    {d.os}/{d.arch}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                                  {d.directUrl || d.hostname || d.id}
-                                </div>
-                                {d.metrics?.hardware ? (
-                                  <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                                    {d.metrics.hardware.machineModel ? <span>{d.metrics.hardware.machineModel}</span> : null}
-                                    {d.metrics.hardware.cpuModel ? (
-                                      <span>
-                                        {d.metrics.hardware.cpuModel}
-                                        {d.metrics.hardware.cpuCores ? ` (${d.metrics.hardware.cpuCores}C)` : ''}
-                                      </span>
-                                    ) : null}
-                                    {d.metrics.hardware.osPretty ? <span>· {d.metrics.hardware.osPretty}</span> : null}
+                    {devices.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-panel)]/70 p-8 text-center text-xs text-[var(--ink-secondary)]">
+                        {t.overview.emptyDevices}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {devices.map((d) => {
+                          const disks = d.metrics?.disks ?? [];
+                          const primaryDisk = disks[0];
+                          const extraDiskCount = Math.max(0, disks.length - 1);
+                          return (
+                            <div
+                              key={d.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => openDeviceDetail(d.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  openDeviceDetail(d.id);
+                                }
+                              }}
+                              className="cursor-pointer rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4 space-y-3 transition-colors hover:border-[var(--accent)]/60 hover:bg-[var(--bg-panel-elevated)]/40"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-sm text-[var(--ink-primary)] hover:text-[var(--accent)]">{d.name}</span>
+                                    <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                      {d.os}/{d.arch}
+                                    </span>
                                   </div>
-                                ) : null}
+                                  <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--ink-muted)]">
+                                    {d.directUrl || d.hostname || d.id}
+                                  </div>
+                                  {d.metrics?.hardware ? (
+                                    <div className="mt-1 flex flex-wrap gap-x-2 gap-y-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                      {d.metrics.hardware.machineModel ? <span>{d.metrics.hardware.machineModel}</span> : null}
+                                      {d.metrics.hardware.cpuModel ? (
+                                        <span>
+                                          {d.metrics.hardware.cpuModel}
+                                          {d.metrics.hardware.cpuCores ? ` (${d.metrics.hardware.cpuCores}C)` : ''}
+                                        </span>
+                                      ) : null}
+                                      {d.metrics.hardware.osPretty ? <span>· {d.metrics.hardware.osPretty}</span> : null}
+                                    </div>
+                                  ) : null}
+                                </div>
+                                <StatusBadge status={d.status} />
                               </div>
-                              <StatusBadge status={d.status} />
+                              <div className="space-y-2">
+                                <MetricBar label="CPU" percent={d.metrics?.cpuPercent} />
+                                <MetricBar
+                                  label="RAM"
+                                  percent={d.metrics?.memoryPercent}
+                                  detail={d.metrics ? `${formatBytes(d.metrics.memoryUsedBytes)} / ${formatBytes(d.metrics.memoryTotalBytes)}` : undefined}
+                                />
+                                <MetricBar
+                                  label={`Disk ${primaryDisk?.mount ?? ''}${extraDiskCount > 0 ? ` (+${extraDiskCount})` : ''}`}
+                                  percent={primaryDisk?.usedPercent}
+                                  warnAt={d.diskAlertPercent}
+                                  detail={primaryDisk ? `${formatBytes(primaryDisk.freeBytes)} free` : undefined}
+                                />
+                                {(d.metrics?.gpus ?? []).map((g) => {
+                                  const vramPct = g.memoryTotalMb > 0 ? (g.memoryUsedMb / g.memoryTotalMb) * 100 : 0;
+                                  return (
+                                    <MetricBar
+                                      key={g.index}
+                                      label={`GPU ${g.index} · ${g.name}`}
+                                      percent={vramPct}
+                                      detail={`${g.memoryUsedMb}/${g.memoryTotalMb}MB${g.utilizationPercent != null ? ` · ${g.utilizationPercent}%` : ''}${g.temperatureC != null ? ` · ${g.temperatureC}°C` : ''}`}
+                                    />
+                                  );
+                                })}
+                              </div>
+                              <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                                <span>profile: {d.profile} · {formatRelativeTime(d.lastSeenAt)}</span>
+                                <span className="inline-flex items-center gap-0.5 text-[var(--accent)]">
+                                  {locale === 'zh' ? '详情' : 'Details'}
+                                  <ChevronRight className="h-3 w-3" />
+                                </span>
+                              </div>
                             </div>
-                            <div className="space-y-2">
-                              <MetricBar label="CPU" percent={d.metrics?.cpuPercent} />
-                              <MetricBar
-                                label="RAM"
-                                percent={d.metrics?.memoryPercent}
-                                detail={d.metrics ? `${formatBytes(d.metrics.memoryUsedBytes)} / ${formatBytes(d.metrics.memoryTotalBytes)}` : undefined}
-                              />
-                              <MetricBar
-                                label={`Disk ${primaryDisk?.mount ?? ''}`}
-                                percent={primaryDisk?.usedPercent}
-                                warnAt={d.diskAlertPercent}
-                                detail={primaryDisk ? `${formatBytes(primaryDisk.freeBytes)} free` : undefined}
-                              />
-                              {(d.metrics?.gpus ?? []).map((g) => {
-                                const vramPct = g.memoryTotalMb > 0 ? (g.memoryUsedMb / g.memoryTotalMb) * 100 : 0;
-                                return (
-                                  <MetricBar
-                                    key={g.index}
-                                    label={`GPU ${g.index} · ${g.name}`}
-                                    percent={vramPct}
-                                    detail={`${g.memoryUsedMb}/${g.memoryTotalMb}MB${g.utilizationPercent != null ? ` · ${g.utilizationPercent}%` : ''}${g.temperatureC != null ? ` · ${g.temperatureC}°C` : ''}`}
-                                  />
-                                );
-                              })}
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {services.length > 0 ? (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-sm font-semibold">{locale === 'zh' ? '托管服务' : 'Hosted Services'}</h2>
+                        <button onClick={() => navigateTab('services')} className="text-xs text-[var(--accent)] hover:underline">
+                          {t.overview.manageAll}
+                        </button>
+                      </div>
+                      <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)]">
+                        {services.slice(0, 6).map((s) => {
+                          const dev = devices.find((d) => d.id === s.deviceId);
+                          return (
+                            <div
+                              key={s.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => openServiceDetail(s.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  openServiceDetail(s.id);
+                                }
+                              }}
+                              className="flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-[var(--bg-panel-elevated)]/60"
+                            >
+                              <div className="min-w-0 flex items-center gap-2.5">
+                                <Box className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                                <span className="font-medium text-[var(--ink-primary)]">{s.name}</span>
+                                <span className="rounded bg-[var(--bg-apron)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                  {s.runner}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openDeviceDetail(s.deviceId);
+                                  }}
+                                  className="font-mono text-[11px] text-[var(--accent)] hover:underline"
+                                >
+                                  @{dev?.name ?? s.deviceId}
+                                </button>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <StatusBadge status={s.healthStatus} />
+                                <ChevronRight className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                              </div>
                             </div>
-                            <div className="flex items-center justify-between border-t border-[var(--border-hairline)] pt-2.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                              <span>profile: {d.profile}</span>
-                              <span>seen {formatRelativeTime(d.lastSeenAt)}</span>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
+                  ) : null}
                 </section>
 
                 <section className="space-y-3">
                   <div className="flex items-center justify-between">
                     <h2 className="text-sm font-semibold">{t.overview.recentAudit}</h2>
-                    <button onClick={() => setTab('audit')} className="text-xs text-[var(--accent)] hover:underline">
+                    <button onClick={() => navigateTab('audit')} className="text-xs text-[var(--accent)] hover:underline">
                       {t.overview.fullLog}
                     </button>
                   </div>
                   <div className="divide-y divide-[var(--border-hairline)] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)]">
-                    {(overview?.recentAudit ?? []).slice(0, 8).map((log) => (
-                      <div key={log.id} className="px-3.5 py-2.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-medium text-[var(--ink-primary)]">{log.action}</span>
-                          <span className="font-mono text-[10px] text-[var(--ink-muted)]">
-                            {formatRelativeTime(log.createdAt)}
-                          </span>
+                    {(overview?.recentAudit ?? []).slice(0, 8).map((log) => {
+                      const canOpenDev = log.resourceType === 'device' && log.resourceId && devices.some((d) => d.id === log.resourceId);
+                      const canOpenSvc = log.resourceType === 'service' && log.resourceId && services.some((s) => s.id === log.resourceId);
+                      const fallbackDev = !canOpenDev && log.deviceId ? devices.find((d) => d.id === log.deviceId) : undefined;
+                      return (
+                        <div key={log.id} className="px-3.5 py-2.5 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono font-medium text-[var(--ink-primary)]">{log.action}</span>
+                            <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                              {formatRelativeTime(log.createdAt)}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)]">
+                            <span className="truncate">
+                              {log.tokenName || 'system'} ·{' '}
+                              {canOpenDev ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDeviceDetail(log.resourceId!)}
+                                  className="font-mono text-[var(--accent)] hover:underline"
+                                >
+                                  {devices.find((d) => d.id === log.resourceId)?.name ?? log.resourceId}
+                                </button>
+                              ) : canOpenSvc ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openServiceDetail(log.resourceId!)}
+                                  className="font-mono text-[var(--accent)] hover:underline"
+                                >
+                                  {services.find((s) => s.id === log.resourceId)?.name ?? log.resourceId}
+                                </button>
+                              ) : fallbackDev ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDeviceDetail(fallbackDev.id)}
+                                  className="font-mono text-[var(--accent)] hover:underline"
+                                >
+                                  {log.resourceType}@{fallbackDev.name}
+                                </button>
+                              ) : (
+                                log.resourceType
+                              )}
+                            </span>
+                            <span className={log.status === 'ok' || log.status === 'success' ? 'text-[var(--ok-text)]' : 'text-[var(--danger-text)]'}>
+                              {log.status}
+                            </span>
+                          </div>
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
-                          <span>{log.tokenName || 'system'} · {log.resourceType}</span>
-                          <span className={log.status === 'ok' || log.status === 'success' ? 'text-[var(--ok-text)]' : 'text-[var(--danger-text)]'}>
-                            {log.status}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {(overview?.recentAudit ?? []).length === 0 ? (
                       <div className="p-4 text-center text-xs text-[var(--ink-muted)]">No audit records yet.</div>
                     ) : null}
@@ -1680,7 +1902,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'devices' ? (
+          {!activeDetail && tab === 'devices' ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1696,131 +1918,183 @@ export function App() {
               </div>
 
               <div className="space-y-3">
-                {devices.map((d) => (
-                  <div key={d.id} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-sm font-semibold">{d.name}</span>
-                          <StatusBadge status={d.status} />
-                          <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                            {d.os} · {d.arch}
-                          </span>
-                          <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
-                            {d.sleepPolicy}
-                          </span>
-                        </div>
-                        <div className="font-mono text-xs text-[var(--ink-muted)]">
-                          ID: {d.id} · Direct: {d.directUrl || 'Not reported'} · Last seen: {formatRelativeTime(d.lastSeenAt)}
-                        </div>
-                        {d.metrics?.hardware ? (
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
-                            {d.metrics.hardware.machineModel ? (
-                              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
-                                {d.metrics.hardware.machineModel}
-                              </span>
-                            ) : null}
-                            {d.metrics.hardware.cpuModel ? (
-                              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
-                                {d.metrics.hardware.cpuModel}
-                                {d.metrics.hardware.cpuCores ? ` · ${d.metrics.hardware.cpuCores}C` : ''}
-                              </span>
-                            ) : null}
-                            {d.metrics.hardware.osPretty ? (
-                              <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
-                                {d.metrics.hardware.osPretty}
+                {devices.map((d) => {
+                  const devServices = services.filter((s) => s.deviceId === d.id);
+                  const devDisks = d.metrics?.disks ?? [];
+                  return (
+                    <div key={d.id} className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openDeviceDetail(d.id)}
+                              className="text-sm font-semibold text-[var(--ink-primary)] hover:text-[var(--accent)] hover:underline"
+                            >
+                              {d.name}
+                            </button>
+                            <StatusBadge status={d.status} />
+                            <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                              {d.os} · {d.arch}
+                            </span>
+                            <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                              {d.sleepPolicy}
+                            </span>
+                            {devServices.length > 0 ? (
+                              <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-text)]">
+                                {devServices.length} {locale === 'zh' ? '服务' : 'svc'}
                               </span>
                             ) : null}
                           </div>
-                        ) : null}
+                          <div className="font-mono text-xs text-[var(--ink-muted)]">
+                            ID: {d.id} · Direct: {d.directUrl || 'Not reported'} · Last seen: {formatRelativeTime(d.lastSeenAt)}
+                          </div>
+                          {d.metrics?.hardware ? (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                              {d.metrics.hardware.machineModel ? (
+                                <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
+                                  {d.metrics.hardware.machineModel}
+                                </span>
+                              ) : null}
+                              {d.metrics.hardware.cpuModel ? (
+                                <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
+                                  {d.metrics.hardware.cpuModel}
+                                  {d.metrics.hardware.cpuCores ? ` · ${d.metrics.hardware.cpuCores}C` : ''}
+                                </span>
+                              ) : null}
+                              {d.metrics.hardware.osPretty ? (
+                                <span className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5">
+                                  {d.metrics.hardware.osPretty}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <select
+                            value={d.profile}
+                            onChange={(e) => void handleChangeDeviceProfile(d, e.target.value as PerformanceProfile)}
+                            className="rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-2 py-1 font-mono text-xs text-[var(--ink-primary)]"
+                          >
+                            <option value="eco">profile: eco</option>
+                            <option value="standard">profile: standard</option>
+                            <option value="full">profile: full</option>
+                          </select>
+                          <ToggleSwitch
+                            checked={d.offlineAlert}
+                            onChange={(next) => void handleToggleDeviceAlert(d, next)}
+                            label="Offline Alert"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => openDeviceDetail(d.id)}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-medium text-[var(--accent-text)] hover:border-[var(--accent)]"
+                          >
+                            {locale === 'zh' ? '详情' : 'Details'}
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            onClick={async () => {
+                              if (!confirm(`Delete device ${d.name}?`)) return;
+                              await api.deleteDevice(d.id);
+                              notify(`Deleted ${d.name}`);
+                              void refreshAll();
+                            }}
+                            className="text-[var(--ink-muted)] hover:text-[#EF4444]"
+                            title="Delete device"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-4">
-                        <select
-                          value={d.profile}
-                          onChange={(e) => void handleChangeDeviceProfile(d, e.target.value as PerformanceProfile)}
-                          className="rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-2 py-1 font-mono text-xs text-[var(--ink-primary)]"
-                        >
-                          <option value="eco">profile: eco</option>
-                          <option value="standard">profile: standard</option>
-                          <option value="full">profile: full</option>
-                        </select>
-                        <ToggleSwitch
-                          checked={d.offlineAlert}
-                          onChange={(next) => void handleToggleDeviceAlert(d, next)}
-                          label="Offline Alert"
-                        />
-                        <button
-                          onClick={async () => {
-                            if (!confirm(`Delete device ${d.name}?`)) return;
-                            await api.deleteDevice(d.id);
-                            notify(`Deleted ${d.name}`);
-                            void refreshAll();
-                          }}
-                          className="text-[var(--ink-muted)] hover:text-[#EF4444]"
-                          title="Delete device"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 grid grid-cols-1 gap-4 border-t border-[var(--border-hairline)] pt-3 md:grid-cols-3">
-                      <div className="space-y-2">
-                        <MetricBar label="CPU" percent={d.metrics?.cpuPercent} />
-                        <MetricBar
-                          label="Memory"
-                          percent={d.metrics?.memoryPercent}
-                          detail={d.metrics ? `${formatBytes(d.metrics.memoryUsedBytes)} / ${formatBytes(d.metrics.memoryTotalBytes)}` : undefined}
-                        />
-                        {(d.metrics?.gpus ?? []).map((g) => {
-                          const vramPct = g.memoryTotalMb > 0 ? (g.memoryUsedMb / g.memoryTotalMb) * 100 : 0;
-                          return (
+                      <div className="mt-4 grid grid-cols-1 gap-4 border-t border-[var(--border-hairline)] pt-3 md:grid-cols-3">
+                        <div className="space-y-2">
+                          <MetricBar label="CPU" percent={d.metrics?.cpuPercent} />
+                          <MetricBar
+                            label="Memory"
+                            percent={d.metrics?.memoryPercent}
+                            detail={d.metrics ? `${formatBytes(d.metrics.memoryUsedBytes)} / ${formatBytes(d.metrics.memoryTotalBytes)}` : undefined}
+                          />
+                          {devDisks.slice(0, 2).map((disk) => (
                             <MetricBar
-                              key={g.index}
-                              label={`GPU ${g.index} (${g.name})`}
-                              percent={vramPct}
-                              detail={`${g.memoryFreeMb}MB free${g.utilizationPercent != null ? ` · ${g.utilizationPercent}%` : ''}`}
+                              key={disk.mount}
+                              label={`Disk ${disk.mount}`}
+                              percent={disk.usedPercent}
+                              warnAt={d.diskAlertPercent}
+                              detail={`${formatBytes(disk.freeBytes)} free`}
                             />
-                          );
-                        })}
-                      </div>
-                      <div className="space-y-1.5 text-xs">
-                        <div className="text-[var(--ink-secondary)]">Capabilities & Runtimes</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {d.capabilities.filter((c) => c.available).map((c) => (
-                            <span
-                              key={c.name}
-                              className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]"
-                            >
-                              {c.name} {c.version ?? ''}
-                            </span>
                           ))}
-                          {d.capabilities.length === 0 ? <span className="text-[var(--ink-muted)]">Waiting for heartbeat…</span> : null}
+                          {devDisks.length > 2 ? (
+                            <button
+                              type="button"
+                              onClick={() => openDeviceDetail(d.id)}
+                              className="font-mono text-[11px] text-[var(--accent)] hover:underline"
+                            >
+                              {locale === 'zh'
+                                ? `查看全部 ${devDisks.length} 个盘符占用 →`
+                                : `View all ${devDisks.length} drives →`}
+                            </button>
+                          ) : null}
+                          {(d.metrics?.gpus ?? []).map((g) => {
+                            const vramPct = g.memoryTotalMb > 0 ? (g.memoryUsedMb / g.memoryTotalMb) * 100 : 0;
+                            return (
+                              <MetricBar
+                                key={g.index}
+                                label={`GPU ${g.index} (${g.name})`}
+                                percent={vramPct}
+                                detail={`${g.memoryFreeMb}MB free${g.utilizationPercent != null ? ` · ${g.utilizationPercent}%` : ''}`}
+                              />
+                            );
+                          })}
                         </div>
-                      </div>
-                      <div className="space-y-1.5 text-xs">
-                        <div className="text-[var(--ink-secondary)]">Listening Ports ({d.ports.length})</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {d.ports.slice(0, 12).map((p, idx) => (
-                            <span
-                              key={`${p.port}-${idx}`}
-                              className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--accent-text)]"
-                            >
-                              :{p.port}{p.processName ? ` (${p.processName})` : ''}
-                            </span>
-                          ))}
-                          {d.ports.length === 0 ? <span className="text-[var(--ink-muted)]">None scanned</span> : null}
+                        <div className="space-y-1.5 text-xs">
+                          <div className="text-[var(--ink-secondary)]">Capabilities & Runtimes</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {d.capabilities.filter((c) => c.available).map((c) => (
+                              <span
+                                key={c.name}
+                                className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]"
+                              >
+                                {c.name} {c.version ?? ''}
+                              </span>
+                            ))}
+                            {d.capabilities.length === 0 ? <span className="text-[var(--ink-muted)]">Waiting for heartbeat…</span> : null}
+                          </div>
+                        </div>
+                        <div className="space-y-1.5 text-xs">
+                          <div className="text-[var(--ink-secondary)]">Listening Ports ({d.ports.length})</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {d.ports.slice(0, 12).map((p, idx) => (
+                              <span
+                                key={`${p.port}-${idx}`}
+                                className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--accent-text)]"
+                              >
+                                :{p.port}{p.processName ? ` (${p.processName})` : ''}
+                              </span>
+                            ))}
+                            {d.ports.length > 12 ? (
+                              <button
+                                type="button"
+                                onClick={() => openDeviceDetail(d.id)}
+                                className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--accent)] hover:underline"
+                              >
+                                +{d.ports.length - 12} more
+                              </button>
+                            ) : null}
+                            {d.ports.length === 0 ? <span className="text-[var(--ink-muted)]">None scanned</span> : null}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ) : null}
 
-          {tab === 'services' ? (
+          {!activeDetail && tab === 'services' ? (
             <div className="space-y-5">
               <div>
                 <h2 className="text-base font-semibold">{t.services.title}</h2>
@@ -1893,18 +2167,34 @@ export function App() {
                       return (
                         <tr key={s.id} className="hover:bg-[var(--bg-panel-elevated)]/70">
                           <td className="px-4 py-3">
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium text-[var(--ink-primary)]">{s.name}</span>
-                              {s.ports.length > 0 ? (
-                                <span className="font-mono text-[10px] text-[var(--accent-text)]">
-                                  :{s.ports.join(',')}
+                            <button
+                              type="button"
+                              onClick={() => openServiceDetail(s.id)}
+                              className="text-left group"
+                            >
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium text-[var(--ink-primary)] group-hover:text-[var(--accent)] group-hover:underline">
+                                  {s.name}
                                 </span>
-                              ) : null}
-                            </div>
-                            {s.command ? <div className="font-mono text-[11px] text-[var(--ink-muted)]">{s.command}</div> : null}
-                            {s.lastError ? <div className="mt-0.5 font-mono text-[10px] text-[var(--danger-text)]">{s.lastError}</div> : null}
+                                {s.ports.length > 0 ? (
+                                  <span className="font-mono text-[10px] text-[var(--accent-text)]">
+                                    :{s.ports.join(',')}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {s.command ? <div className="font-mono text-[11px] text-[var(--ink-muted)]">{s.command}</div> : null}
+                              {s.lastError ? <div className="mt-0.5 font-mono text-[10px] text-[var(--danger-text)]">{s.lastError}</div> : null}
+                            </button>
                           </td>
-                          <td className="px-4 py-3 font-mono text-[var(--ink-secondary)]">{dev?.name ?? s.deviceId}</td>
+                          <td className="px-4 py-3 font-mono">
+                            <button
+                              type="button"
+                              onClick={() => openDeviceDetail(s.deviceId)}
+                              className="text-[var(--accent)] hover:underline"
+                            >
+                              {dev?.name ?? s.deviceId}
+                            </button>
+                          </td>
                           <td className="px-4 py-3 font-mono text-[var(--ink-secondary)]">
                             {s.runner}
                             {s.pid ? <span className="ml-1.5 text-[10px] text-[var(--ink-muted)]">pid:{s.pid}</span> : null}
@@ -1930,16 +2220,26 @@ export function App() {
                             />
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <button
-                              onClick={async () => {
-                                await api.deleteService(s.id);
-                                notify(`Deleted service ${s.name}`);
-                                void refreshAll();
-                              }}
-                              className="text-[var(--ink-muted)] hover:text-[#EF4444]"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            <div className="inline-flex items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() => openServiceDetail(s.id)}
+                                className="inline-flex items-center gap-0.5 font-mono text-[11px] text-[var(--accent)] hover:underline"
+                              >
+                                {locale === 'zh' ? '详情' : 'Details'}
+                                <ChevronRight className="h-3 w-3" />
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  await api.deleteService(s.id);
+                                  notify(`Deleted service ${s.name}`);
+                                  void refreshAll();
+                                }}
+                                className="text-[var(--ink-muted)] hover:text-[#EF4444]"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1957,7 +2257,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'tasks' ? (
+          {!activeDetail && tab === 'tasks' ? (
             <div className="space-y-5">
               <div>
                 <h2 className="text-base font-semibold">{t.tasks.title}</h2>
@@ -2047,7 +2347,15 @@ export function App() {
                             <div className="font-medium text-[var(--ink-primary)]">{t.name}</div>
                             <div className="font-mono text-[11px] text-[var(--ink-muted)]">{t.command}</div>
                           </td>
-                          <td className="px-4 py-3 font-mono text-[var(--ink-secondary)]">{dev?.name ?? t.deviceId}</td>
+                          <td className="px-4 py-3 font-mono">
+                            <button
+                              type="button"
+                              onClick={() => openDeviceDetail(t.deviceId)}
+                              className="text-[var(--accent)] hover:underline"
+                            >
+                              {dev?.name ?? t.deviceId}
+                            </button>
+                          </td>
                           <td className="px-4 py-3 font-mono text-[var(--accent-text)]">{t.scheduleCron || 'manual'}</td>
                           <td className="px-4 py-3 font-mono text-[var(--ink-secondary)]">
                             {t.lastStatus ? (
@@ -2103,7 +2411,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'vault' ? (
+          {!activeDetail && tab === 'vault' ? (
             <div className="space-y-5">
               <div>
                 <h2 className="text-base font-semibold">{t.vault.title}</h2>
@@ -2164,7 +2472,18 @@ export function App() {
                     {secrets.map((s) => (
                       <tr key={s.id} className="hover:bg-[var(--bg-panel-elevated)]/70">
                         <td className="px-4 py-3 font-mono font-medium text-[var(--ink-primary)]">{s.key}</td>
-                        <td className="px-4 py-3 font-mono text-[var(--accent-text)]">{s.scope}</td>
+                        <td className="px-4 py-3 font-mono text-[var(--accent-text)]">
+                          <span>{s.scope}</span>
+                          {s.deviceId ? (
+                            <button
+                              type="button"
+                              onClick={() => openDeviceDetail(s.deviceId!)}
+                              className="ml-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 text-[10px] text-[var(--accent)] hover:underline"
+                            >
+                              @{devices.find((d) => d.id === s.deviceId)?.name ?? s.deviceId}
+                            </button>
+                          ) : null}
+                        </td>
                         <td className="px-4 py-3 font-mono text-[var(--ink-secondary)]">
                           {revealedSecrets[s.key] !== undefined ? revealedSecrets[s.key] : '••••••••••••'}
                         </td>
@@ -2203,7 +2522,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'tokens' ? (
+          {!activeDetail && tab === 'tokens' ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -2243,7 +2562,26 @@ export function App() {
                             </span>
                           ) : (
                             <span className="text-[var(--ink-secondary)]">
-                              {t.scope.actions.join(', ')} @ {t.scope.devices.join(', ')}
+                              {t.scope.actions.join(', ')} @{' '}
+                              {t.scope.devices.map((dRef, idx) => {
+                                const devMatch = devices.find((d) => d.id === dRef || d.name === dRef);
+                                return (
+                                  <React.Fragment key={`${dRef}-${idx}`}>
+                                    {idx > 0 ? ', ' : ''}
+                                    {devMatch ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => openDeviceDetail(devMatch.id)}
+                                        className="text-[var(--accent)] hover:underline"
+                                      >
+                                        {devMatch.name}
+                                      </button>
+                                    ) : (
+                                      dRef
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
                             </span>
                           )}
                         </td>
@@ -2273,7 +2611,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'users' ? (
+          {!activeDetail && tab === 'users' ? (
             <div className="space-y-5">
               <div>
                 <h2 className="text-base font-semibold">{t.users.title}</h2>
@@ -2406,7 +2744,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'alerts' ? (
+          {!activeDetail && tab === 'alerts' ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -2438,26 +2776,54 @@ export function App() {
                     <tr>
                       <th className="px-4 py-2.5">Time</th>
                       <th className="px-4 py-2.5">Type</th>
+                      <th className="px-4 py-2.5">Target</th>
                       <th className="px-4 py-2.5">Message</th>
                       <th className="px-4 py-2.5">Notified</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-hairline)]">
-                    {alerts.map((a) => (
-                      <tr key={a.id} className="hover:bg-[var(--bg-panel-elevated)]/70">
-                        <td className="px-4 py-2.5 font-mono text-[var(--ink-muted)]">{new Date(a.createdAt).toLocaleString()}</td>
-                        <td className="px-4 py-2.5 font-mono text-[var(--accent-text)]">{a.type}</td>
-                        <td className="px-4 py-2.5 text-[var(--ink-primary)]">{a.message}</td>
-                        <td className="px-4 py-2.5 font-mono">
-                          <span className={a.notified ? 'text-[var(--ok-text)]' : 'text-[var(--ink-secondary)]'}>
-                            {a.notified ? 'SENT' : 'LOGGED'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {alerts.map((a) => {
+                      const dev = a.deviceId ? devices.find((d) => d.id === a.deviceId) : undefined;
+                      const svc = a.serviceId ? services.find((s) => s.id === a.serviceId) : undefined;
+                      return (
+                        <tr key={a.id} className="hover:bg-[var(--bg-panel-elevated)]/70">
+                          <td className="px-4 py-2.5 font-mono text-[var(--ink-muted)]">{new Date(a.createdAt).toLocaleString()}</td>
+                          <td className="px-4 py-2.5 font-mono text-[var(--accent-text)]">{a.type}</td>
+                          <td className="px-4 py-2.5 font-mono">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {a.deviceId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDeviceDetail(a.deviceId!)}
+                                  className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 text-[11px] text-[var(--accent)] hover:underline"
+                                >
+                                  {dev?.name ?? a.deviceId}
+                                </button>
+                              ) : null}
+                              {a.serviceId ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openServiceDetail(a.serviceId!)}
+                                  className="rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 text-[11px] text-[var(--accent)] hover:underline"
+                                >
+                                  {svc?.name ?? a.serviceId}
+                                </button>
+                              ) : null}
+                              {!a.deviceId && !a.serviceId ? <span className="text-[var(--ink-muted)]">—</span> : null}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-[var(--ink-primary)]">{a.message}</td>
+                          <td className="px-4 py-2.5 font-mono">
+                            <span className={a.notified ? 'text-[var(--ok-text)]' : 'text-[var(--ink-secondary)]'}>
+                              {a.notified ? 'SENT' : 'LOGGED'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {alerts.length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="p-6 text-center text-[var(--ink-muted)]">No alert events recorded.</td>
+                        <td colSpan={5} className="p-6 text-center text-[var(--ink-muted)]">No alert events recorded.</td>
                       </tr>
                     ) : null}
                   </tbody>
@@ -2466,7 +2832,7 @@ export function App() {
             </div>
           ) : null}
 
-          {tab === 'audit' ? (
+          {!activeDetail && tab === 'audit' ? (
             <div className="space-y-4">
               <div>
                 <h2 className="text-base font-semibold">{t.audit.title}</h2>
@@ -2484,28 +2850,60 @@ export function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-hairline)] font-mono">
-                    {auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-[var(--bg-panel-elevated)]/70">
-                        <td className="px-4 py-2.5 text-[var(--ink-muted)]">{new Date(log.createdAt).toLocaleString()}</td>
-                        <td className="px-4 py-2.5 text-[var(--ink-primary)]">{log.tokenName || 'system'}</td>
-                        <td className="px-4 py-2.5 text-[var(--accent-text)]">{log.action}</td>
-                        <td className="px-4 py-2.5 text-[var(--ink-secondary)]">
-                          {log.resourceType}{log.resourceId ? `:${log.resourceId}` : ''}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className={log.status === 'ok' || log.status === 'success' ? 'text-[var(--ok-text)]' : 'text-[var(--danger-text)]'}>
-                            {log.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {auditLogs.map((log) => {
+                      const canOpenDev = log.resourceType === 'device' && log.resourceId && devices.some((d) => d.id === log.resourceId);
+                      const canOpenSvc = log.resourceType === 'service' && log.resourceId && services.some((s) => s.id === log.resourceId);
+                      const linkedDev = log.deviceId ? devices.find((d) => d.id === log.deviceId) : undefined;
+                      return (
+                        <tr key={log.id} className="hover:bg-[var(--bg-panel-elevated)]/70">
+                          <td className="px-4 py-2.5 text-[var(--ink-muted)]">{new Date(log.createdAt).toLocaleString()}</td>
+                          <td className="px-4 py-2.5 text-[var(--ink-primary)]">{log.tokenName || 'system'}</td>
+                          <td className="px-4 py-2.5 text-[var(--accent-text)]">{log.action}</td>
+                          <td className="px-4 py-2.5 text-[var(--ink-secondary)]">
+                            {canOpenDev ? (
+                              <button
+                                type="button"
+                                onClick={() => openDeviceDetail(log.resourceId!)}
+                                className="text-[var(--accent)] hover:underline"
+                              >
+                                device:{devices.find((d) => d.id === log.resourceId)?.name ?? log.resourceId}
+                              </button>
+                            ) : canOpenSvc ? (
+                              <button
+                                type="button"
+                                onClick={() => openServiceDetail(log.resourceId!)}
+                                className="text-[var(--accent)] hover:underline"
+                              >
+                                service:{services.find((s) => s.id === log.resourceId)?.name ?? log.resourceId}
+                              </button>
+                            ) : (
+                              <span>{log.resourceType}{log.resourceId ? `:${log.resourceId}` : ''}</span>
+                            )}
+                            {!canOpenDev && linkedDev ? (
+                              <button
+                                type="button"
+                                onClick={() => openDeviceDetail(linkedDev.id)}
+                                className="ml-2 rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-1.5 py-0.5 text-[10px] text-[var(--accent)] hover:underline"
+                              >
+                                @{linkedDev.name}
+                              </button>
+                            ) : null}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span className={log.status === 'ok' || log.status === 'success' ? 'text-[var(--ok-text)]' : 'text-[var(--danger-text)]'}>
+                              {log.status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             </div>
           ) : null}
 
-          {tab === 'settings' ? (
+          {!activeDetail && tab === 'settings' ? (
             <SettingsView
               locale={locale}
               theme={theme}

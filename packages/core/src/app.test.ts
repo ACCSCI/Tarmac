@@ -122,7 +122,7 @@ describe('@tarmac/core control plane', () => {
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.runtime).toBe('bun');
-    expect(body.version).toBe('0.2.0');
+    expect(body.version).toBe('0.2.1');
     expect(typeof body.now).toBe('string');
   });
 

@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
 
 const STATUS_STYLE: Record<string, { dot: string; text: string; bg: string; label: string }> = {
   online: { dot: 'bg-[#10B981]', text: 'text-[var(--ok-text)]', bg: 'bg-[#10B981]/10 border-[#10B981]/30', label: 'ONLINE' },
@@ -96,6 +97,89 @@ export function ToggleSwitch({
         />
       </span>
       {label ? <span className="text-[var(--ink-secondary)]">{label}</span> : null}
+    </button>
+  );
+}
+
+export function MarqueeCopyText({
+  text,
+  className = '',
+  onCopied,
+}: {
+  text: string;
+  className?: string;
+  onCopied?: (value: string) => void;
+}) {
+  const containerRef = useRef<HTMLSpanElement>(null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const [overflowPx, setOverflowPx] = useState(0);
+  const [copied, setCopied] = useState(false);
+
+  const handleMouseEnter = () => {
+    const container = containerRef.current;
+    const inner = textRef.current;
+    if (container && inner) {
+      const diff = Math.ceil(inner.scrollWidth - container.clientWidth);
+      setOverflowPx(diff > 2 ? diff : 0);
+    } else {
+      setOverflowPx(0);
+    }
+    setHovered(true);
+  };
+
+  const handleMouseLeave = () => {
+    setHovered(false);
+    setOverflowPx(0);
+  };
+
+  const handleClick = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+      onCopied?.(text);
+    } catch {
+      // Clipboard write may fail in restricted contexts
+    }
+  };
+
+  const scrolling = hovered && overflowPx > 0;
+  const marqueeStyle = scrolling
+    ? ({
+        '--marquee-shift': `-${overflowPx + 8}px`,
+        '--marquee-duration': `${Math.max(2.6, Math.min(14, overflowPx / 42 + 1.5)).toFixed(2)}s`,
+      } as React.CSSProperties)
+    : undefined;
+
+  return (
+    <button
+      type="button"
+      title={text}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onClick={(e) => void handleClick(e)}
+      className={`group relative flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 text-left ${className}`}
+    >
+      <span ref={containerRef} className="block min-w-0 flex-1 overflow-hidden whitespace-nowrap">
+        <span
+          ref={textRef}
+          style={marqueeStyle}
+          className={scrolling ? 'inline-block whitespace-nowrap tarmac-marquee-active' : 'block truncate'}
+        >
+          {text}
+        </span>
+      </span>
+      <span
+        className={`shrink-0 transition-opacity ${
+          copied
+            ? 'text-[var(--ok-text)] opacity-100'
+            : 'text-[var(--ink-muted)] opacity-0 group-hover:opacity-100'
+        }`}
+      >
+        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+      </span>
     </button>
   );
 }

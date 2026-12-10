@@ -486,7 +486,7 @@ describe('MCP message handler', () => {
     };
     expect(result.protocolVersion).toBe('2024-11-05');
     expect(result.capabilities.tools).toEqual({});
-    expect(result.serverInfo).toEqual({ name: 'tarmac-mcp', version: '0.2.0' });
+    expect(result.serverInfo).toEqual({ name: 'tarmac-mcp', version: '0.2.1' });
   });
 
   test('returns no response for initialized notification', async () => {

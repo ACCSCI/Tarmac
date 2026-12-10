@@ -62,6 +62,40 @@ function runCommand(
   }
 }
 
+function runPowerShellUtf8(
+  script: string,
+  timeoutMs = 5000,
+): { ok: boolean; stdout: string; stderr: string } {
+  try {
+    const fullScript =
+      `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n` +
+      `$OutputEncoding = [System.Text.Encoding]::UTF8\n` +
+      script;
+    const encoded = Buffer.from(fullScript, 'utf16le').toString('base64');
+    const result = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      {
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        windowsHide: true,
+        maxBuffer: 8 * 1024 * 1024,
+      },
+    );
+    return {
+      ok: result.status === 0,
+      stdout: (result.stdout ?? '').replace(/^\uFEFF/, ''),
+      stderr: (result.stderr ?? '').replace(/^\uFEFF/, ''),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      stdout: '',
+      stderr: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 function firstLine(text: string): string | undefined {
   const line = text
     .split(/\r?\n/)
@@ -72,36 +106,108 @@ function firstLine(text: string): string | undefined {
 
 // ---- Disk usage ----
 
-function parseUnixDiskOutput(output: string): DiskUsage[] {
+const IGNORED_UNIX_FS_TYPES = new Set([
+  'tmpfs',
+  'devtmpfs',
+  'overlay',
+  'overlayfs',
+  'squashfs',
+  'efivarfs',
+  'proc',
+  'sysfs',
+  'cgroup',
+  'cgroup2',
+  'devpts',
+  'mqueue',
+  'hugetlbfs',
+  'nsfs',
+  'autofs',
+  'tracefs',
+  'debugfs',
+  'pstore',
+  'rpc_pipefs',
+  'fuse.lxcfs',
+  'devfs',
+  'map',
+]);
+
+const IGNORED_UNIX_MOUNT_PREFIXES = [
+  '/var/lib/docker/',
+  '/var/lib/containerd/',
+  '/var/lib/kubelet/',
+  '/snap/',
+  '/System/Volumes/VM',
+  '/System/Volumes/Preboot',
+  '/System/Volumes/Update',
+  '/System/Volumes/xarts',
+  '/System/Volumes/iSCPreboot',
+  '/System/Volumes/Hardware',
+];
+
+const IGNORED_UNIX_MOUNT_ROOTS = ['/run', '/dev', '/sys', '/proc'];
+
+function isIgnoredUnixDisk(mount: string, fsType?: string): boolean {
+  if (fsType && IGNORED_UNIX_FS_TYPES.has(fsType.toLowerCase())) {
+    return true;
+  }
+  for (const prefix of IGNORED_UNIX_MOUNT_PREFIXES) {
+    if (mount.startsWith(prefix)) return true;
+  }
+  for (const root of IGNORED_UNIX_MOUNT_ROOTS) {
+    if (mount === root || mount.startsWith(`${root}/`)) return true;
+  }
+  return false;
+}
+
+export function parseUnixDiskOutput(output: string): DiskUsage[] {
   const disks: DiskUsage[] = [];
-  const lines = output.split(/\r?\n/).slice(1);
-  for (const line of lines) {
+  const seenMounts = new Set<string>();
+  const lines = output.split(/\r?\n/);
+  const header = lines[0]?.trim() ?? '';
+  const hasTypeColumn = /^filesystem\s+type\b/i.test(header);
+  const numOffset = hasTypeColumn ? 1 : 0;
+
+  for (const line of lines.slice(1)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     const parts = trimmed.split(/\s+/);
-    if (parts.length < 6) continue;
-    const blocks = Number(parts[1]);
-    const used = Number(parts[2]);
-    const available = Number(parts[3]);
+    if (parts.length < 6 + numOffset) continue;
+
+    const fsType = hasTypeColumn ? parts[1] : undefined;
+    const blocks = Number(parts[1 + numOffset]);
+    const used = Number(parts[2 + numOffset]);
+    const available = Number(parts[3 + numOffset]);
     if (!Number.isFinite(blocks) || !Number.isFinite(used) || !Number.isFinite(available)) {
       continue;
     }
-    const mount = parts.slice(5).join(' ') || parts[5];
+    const mount = parts.slice(5 + numOffset).join(' ') || parts[5 + numOffset];
     if (!mount) continue;
+    if (isIgnoredUnixDisk(mount, fsType)) continue;
+    if (seenMounts.has(mount)) continue;
+
     const totalBytes = blocks * 1024;
     if (totalBytes <= 0) continue;
+    const capPart = parts[4 + numOffset];
     const usedPercent =
-      parts[4] && parts[4].endsWith('%')
-        ? clampPercent(Number.parseFloat(parts[4]))
+      capPart && capPart.endsWith('%')
+        ? clampPercent(Number.parseFloat(capPart))
         : clampPercent((used / blocks) * 100);
+    seenMounts.add(mount);
     disks.push({
       mount,
+      ...(fsType ? { fsType } : {}),
       totalBytes,
       usedBytes: used * 1024,
       freeBytes: available * 1024,
       usedPercent,
     });
   }
+
+  disks.sort((a, b) => {
+    if (a.mount === '/') return -1;
+    if (b.mount === '/') return 1;
+    return a.mount.localeCompare(b.mount);
+  });
   return disks;
 }
 
@@ -156,22 +262,28 @@ function parseWindowsDiskOutput(output: string): DiskUsage[] {
 
 export function collectDisks(): DiskUsage[] {
   if (process.platform === 'win32') {
-    const cim = runCommand(
-      `powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,FileSystem,Size,FreeSpace | ConvertTo-Json -Compress"`,
+    const cim = runPowerShellUtf8(
+      `Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,FileSystem,Size,FreeSpace | ConvertTo-Json -Compress`,
       10000,
     );
     if (cim.ok && cim.stdout.trim()) {
       const disks = parseWindowsDiskOutput(cim.stdout);
       if (disks.length > 0) return disks;
     }
-    const psDrive = runCommand(
-      `powershell -NoProfile -NonInteractive -Command "Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | ConvertTo-Json -Compress"`,
+    const psDrive = runPowerShellUtf8(
+      `Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | ConvertTo-Json -Compress`,
       10000,
     );
     if (psDrive.ok && psDrive.stdout.trim()) {
       return parseWindowsDiskOutput(psDrive.stdout);
     }
     return [];
+  }
+
+  const dfWithType = runCommand('df -kPT', 8000);
+  if (dfWithType.ok && dfWithType.stdout.trim()) {
+    const disks = parseUnixDiskOutput(dfWithType.stdout);
+    if (disks.length > 0) return disks;
   }
 
   const df = runCommand('df -kP', 8000);
@@ -243,23 +355,77 @@ export function collectGpus(): GpuUsage[] {
 
 let cachedHardware: HardwareInfo | null = null;
 
+const PLACEHOLDER_HW_PATTERN =
+  /to be filled|default string|system product name|system manufacturer|base board|o\.e\.m\.|not specified|not applicable|invalid|^none$|^n\/a$|^unknown$/i;
+
+function isPlaceholderHardwareValue(value?: string): boolean {
+  const cleaned = value?.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return true;
+  return PLACEHOLDER_HW_PATTERN.test(cleaned);
+}
+
+function cleanHardwareValue(value?: string): string | undefined {
+  const cleaned = value?.replace(/\0/g, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned || isPlaceholderHardwareValue(cleaned)) return undefined;
+  return cleaned;
+}
+
+function combineVendorModel(vendor?: string, product?: string): string | undefined {
+  const v = cleanHardwareValue(vendor);
+  const p = cleanHardwareValue(product);
+  if (p && v && !p.toLowerCase().includes(v.toLowerCase())) {
+    return `${v} ${p}`;
+  }
+  return p ?? v;
+}
+
 function readTrimmedFile(filePath: string): string | undefined {
   try {
-    const text = readFileSync(filePath, 'utf8').trim();
-    if (!text || /^(to be filled|default string|none|system product name)$/i.test(text)) {
-      return undefined;
-    }
+    const text = readFileSync(filePath, 'utf8').replace(/\0/g, '').trim();
+    if (!text) return undefined;
     return text;
   } catch {
     return undefined;
   }
 }
 
+export function parseLinuxCpuInfo(content: string): string | undefined {
+  for (const field of ['model name', 'Hardware', 'Processor', 'cpu model']) {
+    const regex = new RegExp(`^${field}\\s*:\\s*(.+)$`, 'mi');
+    const match = regex.exec(content);
+    const cleaned = cleanHardwareValue(match?.[1]);
+    if (cleaned) return cleaned;
+  }
+  return undefined;
+}
+
+export function parseWindowsHardwareOutput(output: string): {
+  osPretty?: string;
+  machineModel?: string;
+  cpuModel?: string;
+} {
+  const cleaned = output.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return {};
+  const [caption, csModel, bbModel, psCpu] = cleaned.split('|');
+  const osPretty = caption?.trim() || undefined;
+  const machineModel = cleanHardwareValue(csModel) ?? cleanHardwareValue(bbModel);
+  const cpuModel = cleanHardwareValue(psCpu);
+  return {
+    ...(osPretty ? { osPretty } : {}),
+    ...(machineModel ? { machineModel } : {}),
+    ...(cpuModel ? { cpuModel } : {}),
+  };
+}
+
+export function resetHardwareCache(): void {
+  cachedHardware = null;
+}
+
 export function collectHardwareInfo(): HardwareInfo {
   if (cachedHardware) return cachedHardware;
 
   const cpus = os.cpus();
-  const cpuModel = cpus[0]?.model?.replace(/\s+/g, ' ').trim() || undefined;
+  let cpuModel = cleanHardwareValue(cpus[0]?.model);
   const cpuCores = cpus.length > 0 ? cpus.length : undefined;
 
   let osPretty: string | undefined;
@@ -268,31 +434,59 @@ export function collectHardwareInfo(): HardwareInfo {
   if (process.platform === 'linux') {
     const osRelease = readTrimmedFile('/etc/os-release');
     if (osRelease) {
-      const m = /^PRETTY_NAME="?([^"\n]+)"?/m.exec(osRelease);
-      if (m?.[1]) osPretty = m[1].trim();
+      const pretty = /^PRETTY_NAME="?([^"\n]+)"?/m.exec(osRelease)?.[1]?.trim();
+      if (pretty) {
+        osPretty = pretty;
+      } else {
+        const name = /^NAME="?([^"\n]+)"?/m.exec(osRelease)?.[1]?.trim();
+        const ver = /^VERSION_ID="?([^"\n]+)"?/m.exec(osRelease)?.[1]?.trim();
+        if (name) osPretty = ver ? `${name} ${ver}` : name;
+      }
     }
-    const product = readTrimmedFile('/sys/devices/virtual/dmi/id/product_name');
-    const vendor = readTrimmedFile('/sys/devices/virtual/dmi/id/sys_vendor');
-    machineModel = product && vendor && !product.toLowerCase().includes(vendor.toLowerCase())
-      ? `${vendor} ${product}`
-      : product;
+    if (!cpuModel) {
+      const cpuInfo = readTrimmedFile('/proc/cpuinfo');
+      if (cpuInfo) cpuModel = parseLinuxCpuInfo(cpuInfo);
+    }
+    machineModel =
+      combineVendorModel(
+        readTrimmedFile('/sys/devices/virtual/dmi/id/sys_vendor'),
+        readTrimmedFile('/sys/devices/virtual/dmi/id/product_name'),
+      ) ??
+      combineVendorModel(
+        readTrimmedFile('/sys/devices/virtual/dmi/id/board_vendor'),
+        readTrimmedFile('/sys/devices/virtual/dmi/id/board_name'),
+      ) ??
+      cleanHardwareValue(readTrimmedFile('/proc/device-tree/model'));
   } else if (process.platform === 'win32') {
-    const ps = runCommand(
-      'powershell -NoProfile -Command "$os=(Get-CimInstance Win32_OperatingSystem).Caption; $cs=Get-CimInstance Win32_ComputerSystem; Write-Output ($os + \'|\' + $cs.Manufacturer + \' \' + $cs.Model)"',
+    const ps = runPowerShellUtf8(
+      [
+        '$os = (Get-CimInstance Win32_OperatingSystem | Select-Object -First 1).Caption',
+        '$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1',
+        '$bb = Get-CimInstance Win32_BaseBoard | Select-Object -First 1',
+        '$cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name',
+        '$csStr = (($cs.Manufacturer + " " + $cs.Model) -replace "\\s+", " ").Trim()',
+        '$bbStr = (($bb.Manufacturer + " " + $bb.Product) -replace "\\s+", " ").Trim()',
+        'Write-Output ($os + "|" + $csStr + "|" + $bbStr + "|" + $cpu)',
+      ].join('\n'),
       4000,
     );
     if (ps.ok && ps.stdout.trim()) {
-      const [caption, model] = ps.stdout.trim().split('|');
-      if (caption?.trim()) osPretty = caption.trim();
-      if (model?.trim() && !/to be filled|default string/i.test(model)) {
-        machineModel = model.replace(/\s+/g, ' ').trim();
+      const parsed = parseWindowsHardwareOutput(ps.stdout);
+      osPretty = parsed.osPretty;
+      machineModel = parsed.machineModel;
+      if (!cpuModel && parsed.cpuModel) {
+        cpuModel = parsed.cpuModel;
       }
     }
   } else if (process.platform === 'darwin') {
     const ver = runCommand('sw_vers -productVersion', 2000);
     if (ver.ok && ver.stdout.trim()) osPretty = `macOS ${ver.stdout.trim()}`;
     const model = runCommand('sysctl -n hw.model', 2000);
-    if (model.ok && model.stdout.trim()) machineModel = model.stdout.trim();
+    if (model.ok) machineModel = cleanHardwareValue(model.stdout);
+    if (!cpuModel) {
+      const brand = runCommand('sysctl -n machdep.cpu.brand_string', 2000);
+      if (brand.ok) cpuModel = cleanHardwareValue(brand.stdout);
+    }
   }
 
   cachedHardware = {

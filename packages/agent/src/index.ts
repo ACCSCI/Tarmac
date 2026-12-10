@@ -15,7 +15,7 @@ import { TaskScheduler, type ScheduledTaskSpec } from './scheduler.ts';
 import { startAgentServer } from './server.ts';
 import { ServiceSupervisor, type ServiceSupervisorEvent } from './supervisor.ts';
 
-const AGENT_VERSION = '0.2.0';
+const AGENT_VERSION = '0.2.1';
 
 const PROFILE_INTERVALS: Record<PerformanceProfile, number> = {
   eco: 60,

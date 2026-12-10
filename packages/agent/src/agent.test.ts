@@ -8,12 +8,16 @@ import {
   type TokenAction,
 } from '@tarmac/shared';
 import {
+  collectHardwareInfo,
   collectMetrics,
   detectAccessEndpoints,
   getCapabilities,
   listListeningPorts,
+  parseLinuxCpuInfo,
   parseNvidiaSmiOutput,
   parseSsOutput,
+  parseUnixDiskOutput,
+  parseWindowsHardwareOutput,
   parseWindowsNetstatOutput,
 } from './collector.ts';
 import { TaskScheduler, type ScheduledTaskSpec } from './scheduler.ts';
@@ -174,6 +178,54 @@ describe('collector', () => {
   test('parses empty nvidia-smi output', () => {
     expect(parseNvidiaSmiOutput('')).toEqual([]);
     expect(parseNvidiaSmiOutput('  \n \r\n')).toEqual([]);
+  });
+
+  test('parses UTF-8 Windows hardware info without mojibake', () => {
+    const parsed = parseWindowsHardwareOutput(
+      '\uFEFFMicrosoft Windows 11 专业版|ASUS To be filled by O.E.M.|Maxsun MS-Terminator B760M D4|12th Gen Intel(R) Core(TM) i5-12600KF',
+    );
+    expect(parsed.osPretty).toBe('Microsoft Windows 11 专业版');
+    expect(parsed.machineModel).toBe('Maxsun MS-Terminator B760M D4');
+    expect(parsed.cpuModel).toBe('12th Gen Intel(R) Core(TM) i5-12600KF');
+
+    const parsedModel = parseWindowsHardwareOutput('Microsoft Windows 11 专业版|LENOVO 21CBCTO1WW||');
+    expect(parsedModel.osPretty).toBe('Microsoft Windows 11 专业版');
+    expect(parsedModel.machineModel).toBe('LENOVO 21CBCTO1WW');
+    expect(parsedModel.cpuModel).toBeUndefined();
+
+    const parsedNoBoard = parseWindowsHardwareOutput('Microsoft Windows 11 专业版|To be filled by O.E.M.|Default string|');
+    expect(parsedNoBoard.machineModel).toBeUndefined();
+  });
+
+  test('filters virtual and docker overlayfs mounts from df -kPT output', () => {
+    const output = [
+      'Filesystem     Type     1024-blocks     Used Available Capacity Mounted on',
+      'tmpfs          tmpfs        1561660     3752   1557908       1% /run',
+      '/dev/nvme0n1p2 ext4       490048472 95849392 369232476      21% /',
+      '/dev/nvme0n1p1 vfat         1098632     6288   1092344       1% /boot/efi',
+      'overlay        overlay    490048472 95849392 369232476      21% /var/lib/docker/rootfs/overlayfs/fb149232b9cb1a4aff',
+      '/dev/sda1      ext4      1000000000 100000000 900000000    10% /data',
+    ].join('\n');
+    const disks = parseUnixDiskOutput(output);
+    expect(disks.map((d) => d.mount)).toEqual(['/', '/boot/efi', '/data']);
+    expect(disks[0]?.fsType).toBe('ext4');
+    expect(disks[1]?.fsType).toBe('vfat');
+  });
+
+  test('parses Linux /proc/cpuinfo fallback model', () => {
+    const cpuinfo = [
+      'processor\t: 0',
+      'vendor_id\t: GenuineIntel',
+      'model name\t: Intel(R) N100',
+    ].join('\n');
+    expect(parseLinuxCpuInfo(cpuinfo)).toBe('Intel(R) N100');
+  });
+
+  test('collects hardware OS caption without replacement characters', () => {
+    const hw = collectHardwareInfo();
+    if (hw.osPretty) {
+      expect(hw.osPretty).not.toContain('\uFFFD');
+    }
   });
 
   test('tolerates N/A fields in nvidia-smi output', () => {

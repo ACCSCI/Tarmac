@@ -3,6 +3,7 @@ import type {
   CreateServiceRequest,
   CreateTokenRequest,
   DeviceStatus,
+  HealthCheckConfig,
   MetricsSnapshot,
   PerformanceProfile,
   PortEntry,
@@ -58,6 +59,7 @@ export interface ServiceRecord {
   autoRecover: boolean;
   maxRestarts: number;
   alertOnDown: boolean;
+  healthCheck?: HealthCheckConfig;
   healthStatus: ServiceHealthStatus;
   pid: number | null;
   restartCount: number;
@@ -311,6 +313,10 @@ export class TarmacApi {
 
   listDevices() {
     return this.req<{ devices: DeviceRecord[] }>('/api/v1/devices');
+  }
+
+  getDevice(id: string) {
+    return this.req<{ device: DeviceRecord }>(`/api/v1/devices/${encodeURIComponent(id)}`);
   }
 
   registerDevice(body: RegisterDeviceRequest) {
