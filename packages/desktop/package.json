@@ -1,10 +1,12 @@
 {
   "name": "@tarmac/desktop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "node dev.mjs",
-    "build": "pnpm --filter @tarmac/web build && cargo build --release --manifest-path src-tauri/Cargo.toml"
+    "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
+    "build": "pnpm --filter @tarmac/web build && node scripts/prepare-sidecar.mjs && cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "bundle": "pnpm --filter @tarmac/web build && node scripts/prepare-sidecar.mjs && cargo tauri build"
   }
 }

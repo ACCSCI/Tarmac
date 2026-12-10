@@ -39,6 +39,8 @@ import {
 import { serveMcp } from './mcp.ts';
 import { getPromptCatalog, getPromptTopic, normalizeLang, renderGuide } from './prompts.ts';
 
+export const CLI_VERSION = '0.2.0';
+
 export interface ParsedArgs {
   positionals: string[];
   flags: Record<string, string | boolean>;
@@ -538,6 +540,7 @@ function usage(): string {
     'Commands:',
     '  guide [--lang zh|en]',
     '  prompt [list|gpu|cf|vps|local|add-device|project] [--lang zh|en]',
+    '  --version | -v',
     '  auth login [--url <url>] [--token <token>] [--profile <name>] [--no-default] [--name <clientName>] [--no-open]',
     '  auth profiles | list',
     '  auth use <profile>',
@@ -568,6 +571,11 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
   const { positionals, flags, json } = parsed;
   const command = positionals[0];
   const sub = positionals[1];
+
+  if (flags.version === true || command === 'version' || command === '-v') {
+    emit({ name: 'tarmac', version: CLI_VERSION }, json, `tarmac ${CLI_VERSION}`);
+    return;
+  }
 
   switch (command) {
     case 'auth': {

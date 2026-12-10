@@ -59,29 +59,46 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 STAGE_BIN="${TMP_DIR}/tarmac-agent"
 
-URL="https://github.com/${REPO}/releases/latest/download/tarmac-${TARGET}.tar.gz"
-echo "Downloading ${URL}..."
-if curl -fsSL "${URL}" -o "${TMP_DIR}/tarmac.tar.gz"; then
-  tar -xzf "${TMP_DIR}/tarmac.tar.gz" -C "${TMP_DIR}"
-  cp "${TMP_DIR}/tarmac-${TARGET}/tarmac-agent" "${STAGE_BIN}"
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+
+if [ -n "${SCRIPT_DIR}" ] && [ -f "${SCRIPT_DIR}/tarmac-agent" ]; then
+  echo "Using colocated tarmac-agent (${SCRIPT_DIR}/tarmac-agent)..."
+  cp "${SCRIPT_DIR}/tarmac-agent" "${STAGE_BIN}"
+elif [ -f "./tarmac-agent" ]; then
+  echo "Using local ./tarmac-agent..."
+  cp "./tarmac-agent" "${STAGE_BIN}"
 else
-  echo "Prebuilt release archive unavailable; building from source..."
-  if ! command -v bun >/dev/null 2>&1; then
-    curl -fsSL https://bun.sh/install | bash
-    export PATH="${HOME}/.bun/bin:${PATH}"
+  URL="https://github.com/${REPO}/releases/latest/download/tarmac-${TARGET}.tar.gz"
+  echo "Downloading ${URL}..."
+  if curl -fsSL "${URL}" -o "${TMP_DIR}/tarmac.tar.gz"; then
+    tar -xzf "${TMP_DIR}/tarmac.tar.gz" -C "${TMP_DIR}"
+    cp "${TMP_DIR}/tarmac-${TARGET}/tarmac-agent" "${STAGE_BIN}"
+  else
+    echo "Prebuilt release archive unavailable; building from source..."
+    if ! command -v bun >/dev/null 2>&1; then
+      curl -fsSL https://bun.sh/install | bash
+      export PATH="${HOME}/.bun/bin:${PATH}"
+    fi
+    git clone --depth 1 "https://github.com/${REPO}.git" "${TMP_DIR}/src"
+    (cd "${TMP_DIR}/src" && bun install && bun build packages/agent/src/index.ts --compile --outfile "${STAGE_BIN}")
   fi
-  git clone --depth 1 "https://github.com/${REPO}.git" "${TMP_DIR}/src"
-  (cd "${TMP_DIR}/src" && bun install && bun build packages/agent/src/index.ts --compile --outfile "${STAGE_BIN}")
 fi
 chmod +x "${STAGE_BIN}"
 
-ENV_CONTENT="TARMAC_CORE_URL=${CORE_URL}
-TARMAC_DEVICE_ID=${DEVICE_ID}
-TARMAC_AGENT_TOKEN=${AGENT_TOKEN}
-TARMAC_SIGNING_SECRET=${SIGNING_SECRET}
-TARMAC_PROFILE=${PROFILE}
-TARMAC_AGENT_PORT=${AGENT_PORT}
-TARMAC_DIRECT_URL=${DIRECT_URL}"
+q() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+ENV_CONTENT="TARMAC_CORE_URL=$(q "${CORE_URL}")
+TARMAC_DEVICE_ID=$(q "${DEVICE_ID}")
+TARMAC_AGENT_TOKEN=$(q "${AGENT_TOKEN}")
+TARMAC_SIGNING_SECRET=$(q "${SIGNING_SECRET}")
+TARMAC_PROFILE=$(q "${PROFILE}")
+TARMAC_AGENT_PORT=$(q "${AGENT_PORT}")
+TARMAC_DIRECT_URL=$(q "${DIRECT_URL}")"
 
 if [ "${OS}" = "darwin" ]; then
   INSTALL_DIR="${HOME}/.tarmac-agent"
@@ -120,8 +137,11 @@ if [ "${OS}" = "darwin" ]; then
 </plist>
 EOF
 
-  launchctl unload "${PLIST}" >/dev/null 2>&1 || true
-  launchctl load -w "${PLIST}"
+  launchctl bootout "gui/$(id -u)" "${PLIST}" >/dev/null 2>&1 || true
+  if ! launchctl bootstrap "gui/$(id -u)" "${PLIST}" >/dev/null 2>&1; then
+    launchctl unload "${PLIST}" >/dev/null 2>&1 || true
+    launchctl load -w "${PLIST}"
+  fi
   echo ""
   echo "✓ Tarmac Agent installed and running via launchd (${PLIST})"
   exit 0
@@ -134,6 +154,7 @@ if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
 fi
 
 if [ "$(id -u)" -eq 0 ] || [ -n "${SUDO}" ]; then
+  ${SUDO} systemctl stop tarmac-agent >/dev/null 2>&1 || true
   ${SUDO} mkdir -p /opt/tarmac-agent
   ${SUDO} cp "${STAGE_BIN}" /opt/tarmac-agent/tarmac-agent
   ${SUDO} chmod 755 /opt/tarmac-agent/tarmac-agent
@@ -193,4 +214,5 @@ EOF
   systemctl --user enable --now tarmac-agent
   echo ""
   echo "✓ Tarmac Agent running as user systemd service"
+  echo "  Tip: if headless over SSH, run 'loginctl enable-linger $USER' so it stays running after logout."
 fi

@@ -24,7 +24,8 @@
 4. **「我想把控制面完全自建在自己的 VPS 上」**  
    - 最低 1核512M 机器即可（Docker Compose 或单进程 Bun + SQLite），复制下方「VPS 部署提示词」发给 AI 助手即可。
 
-> ⚡ 想先装好 CLI 与全局 AI Agent Skill（装完后电脑上任何项目里的 AI 都会自动用 Tarmac）：  
+> ⚡ **下载桌面端 GUI 安装包 / CLI & Agent**：前往 [GitHub Releases](https://github.com/ACCSCI/Tarmac/releases/latest) 直接下载 Windows (`.exe`) / macOS (`.dmg`) / Linux (`.AppImage` / `.deb`) 桌面安装包（内置本机模式服务端，零依赖开箱即用）。  
+> 如需仅装命令行 CLI 与全局 AI Agent Skill（装完后电脑上任何项目里的 AI 都会自动用 Tarmac）：  
 > - **macOS / Linux**：`curl -fsSL https://accsci.github.io/Tarmac/install.sh | bash`  
 > - **Windows PowerShell**：`irm https://accsci.github.io/Tarmac/install.ps1 | iex`
 

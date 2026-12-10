@@ -486,7 +486,7 @@ describe('MCP message handler', () => {
     };
     expect(result.protocolVersion).toBe('2024-11-05');
     expect(result.capabilities.tools).toEqual({});
-    expect(result.serverInfo).toEqual({ name: 'tarmac-mcp', version: '0.1.0' });
+    expect(result.serverInfo).toEqual({ name: 'tarmac-mcp', version: '0.2.0' });
   });
 
   test('returns no response for initialized notification', async () => {
@@ -589,10 +589,14 @@ describe('beginner guide and prompt catalog', () => {
     expect(getPromptTopic('nonexistent', 'zh')).toBeUndefined();
   });
 
-  test('parses guide and prompt flags', () => {
+  test('parses guide, prompt, and --version flags', () => {
     const parsed = parseArgs(['prompt', 'gpu', '--lang', 'en', '--json']);
     expect(parsed.positionals).toEqual(['prompt', 'gpu']);
     expect(parsed.flags.lang).toBe('en');
     expect(parsed.json).toBe(true);
+
+    const ver = parseArgs(['--version', '--json']);
+    expect(ver.flags.version).toBe(true);
+    expect(ver.json).toBe(true);
   });
 });

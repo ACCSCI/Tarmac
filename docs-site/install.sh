@@ -119,6 +119,16 @@ echo ""
 echo "✓ Installed tarmac & tarmac-agent to ${INSTALL_DIR}/bin"
 echo "✓ Linked into ${BIN_DIR}"
 
+case ":${PATH}:" in
+  *":${BIN_DIR}:"*) ;;
+  *)
+    echo ""
+    echo "NOTE: ${BIN_DIR} is not currently in your PATH."
+    echo "Add it to ~/.zshrc or ~/.bashrc:"
+    echo "  export PATH=\"${BIN_DIR}:\$PATH\""
+    ;;
+esac
+
 if [ "${NO_SKILL}" -eq 0 ]; then
   install_skill
 fi

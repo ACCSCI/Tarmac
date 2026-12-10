@@ -15,6 +15,7 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "TarmacAgent"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 $ExePath = Join-Path $InstallDir "tarmac-agent.exe"
+$LocalAgentExe = if ($PSScriptRoot) { Join-Path $PSScriptRoot "tarmac-agent.exe" } else { "" }
 $ZipUrl = "https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-windows-x64.zip"
 $TmpZip = Join-Path $env:TEMP ("tarmac-agent-win-" + [guid]::NewGuid().ToString("N") + ".zip")
 $TmpExt = Join-Path $env:TEMP ("tarmac-agent-ext-" + [guid]::NewGuid().ToString("N"))
@@ -25,22 +26,36 @@ Write-Host "  Device: $DeviceId -> $CoreUrl" -ForegroundColor Cyan
 Write-Host ""
 
 $Downloaded = $false
-try {
-  Write-Host "Downloading $ZipUrl..."
-  Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
-  Expand-Archive -Path $TmpZip -DestinationPath $TmpExt -Force
-  $AgentBin = Get-ChildItem -Path $TmpExt -Recurse -Filter "tarmac-agent.exe" | Select-Object -First 1
-  if ($AgentBin) {
-    Stop-ScheduledTask -TaskName "TarmacAgent" -ErrorAction SilentlyContinue
-    Get-Process -Name "tarmac-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Copy-Item $AgentBin.FullName $ExePath -Force
-    $Downloaded = $true
+if ($LocalAgentExe -and (Test-Path $LocalAgentExe)) {
+  Stop-ScheduledTask -TaskName "TarmacAgent" -ErrorAction SilentlyContinue
+  Get-Process -Name "tarmac-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Copy-Item $LocalAgentExe $ExePath -Force
+  $Downloaded = $true
+} elseif (Test-Path ".\tarmac-agent.exe") {
+  Stop-ScheduledTask -TaskName "TarmacAgent" -ErrorAction SilentlyContinue
+  Get-Process -Name "tarmac-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Copy-Item ".\tarmac-agent.exe" $ExePath -Force
+  $Downloaded = $true
+}
+
+if (-not $Downloaded) {
+  try {
+    Write-Host "Downloading $ZipUrl..."
+    Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
+    Expand-Archive -Path $TmpZip -DestinationPath $TmpExt -Force
+    $AgentBin = Get-ChildItem -Path $TmpExt -Recurse -Filter "tarmac-agent.exe" | Select-Object -First 1
+    if ($AgentBin) {
+      Stop-ScheduledTask -TaskName "TarmacAgent" -ErrorAction SilentlyContinue
+      Get-Process -Name "tarmac-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      Copy-Item $AgentBin.FullName $ExePath -Force
+      $Downloaded = $true
+    }
+  } catch {
+    Write-Warning "Prebuilt release download unavailable: $($_.Exception.Message)"
+  } finally {
+    Remove-Item $TmpZip -Force -ErrorAction SilentlyContinue
+    Remove-Item $TmpExt -Recurse -Force -ErrorAction SilentlyContinue
   }
-} catch {
-  Write-Warning "Prebuilt release download unavailable: $($_.Exception.Message)"
-} finally {
-  Remove-Item $TmpZip -Force -ErrorAction SilentlyContinue
-  Remove-Item $TmpExt -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if (-not $Downloaded -and -not (Test-Path $ExePath)) {
@@ -62,15 +77,20 @@ if (-not $Downloaded -and -not (Test-Path $ExePath)) {
   }
 }
 
+function ConvertTo-PsSingleQuoted([string]$s) {
+  if ($null -eq $s) { return "" }
+  return $s.Replace("'", "''")
+}
+
 $EnvScript = Join-Path $InstallDir "start-agent.ps1"
 $ScriptBody = @"
-`$env:TARMAC_CORE_URL = "$CoreUrl"
-`$env:TARMAC_DEVICE_ID = "$DeviceId"
-`$env:TARMAC_AGENT_TOKEN = "$AgentToken"
-`$env:TARMAC_SIGNING_SECRET = "$SigningSecret"
-`$env:TARMAC_PROFILE = "$Profile"
-`$env:TARMAC_AGENT_PORT = "$AgentPort"
-`$env:TARMAC_DIRECT_URL = "$DirectUrl"
+`$env:TARMAC_CORE_URL = '$(ConvertTo-PsSingleQuoted $CoreUrl)'
+`$env:TARMAC_DEVICE_ID = '$(ConvertTo-PsSingleQuoted $DeviceId)'
+`$env:TARMAC_AGENT_TOKEN = '$(ConvertTo-PsSingleQuoted $AgentToken)'
+`$env:TARMAC_SIGNING_SECRET = '$(ConvertTo-PsSingleQuoted $SigningSecret)'
+`$env:TARMAC_PROFILE = '$(ConvertTo-PsSingleQuoted $Profile)'
+`$env:TARMAC_AGENT_PORT = '$AgentPort'
+`$env:TARMAC_DIRECT_URL = '$(ConvertTo-PsSingleQuoted $DirectUrl)'
 `$SelfDir = Split-Path -Parent `$MyInvocation.MyCommand.Path
 & "`$SelfDir\tarmac-agent.exe" 1>> "`$SelfDir\agent.log" 2>> "`$SelfDir\agent.err.log"
 "@
@@ -100,12 +120,19 @@ Get-Process -Name "tarmac-agent" -ErrorAction SilentlyContinue | Stop-Process -F
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$EnvScript`""
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 
+$Registered = $false
 if ($IsAdmin) {
-  $TriggerStartup = New-ScheduledTaskTrigger -AtStartup
-  $TriggerLogon = New-ScheduledTaskTrigger -AtLogOn
-  $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest
-  Register-ScheduledTask -TaskName "TarmacAgent" -Action $Action -Trigger @($TriggerStartup, $TriggerLogon) -Principal $Principal -Settings $Settings -Force | Out-Null
-} else {
+  try {
+    $TriggerStartup = New-ScheduledTaskTrigger -AtStartup
+    $TriggerLogon = New-ScheduledTaskTrigger -AtLogOn
+    $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest
+    Register-ScheduledTask -TaskName "TarmacAgent" -Action $Action -Trigger @($TriggerStartup, $TriggerLogon) -Principal $Principal -Settings $Settings -Force | Out-Null
+    $Registered = $true
+  } catch {
+    Write-Warning "S4U task registration failed, falling back to interactive logon trigger: $($_.Exception.Message)"
+  }
+}
+if (-not $Registered) {
   $TriggerLogon = New-ScheduledTaskTrigger -AtLogOn
   Register-ScheduledTask -TaskName "TarmacAgent" -Action $Action -Trigger $TriggerLogon -Settings $Settings -Force | Out-Null
 }

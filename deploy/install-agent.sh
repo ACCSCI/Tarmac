@@ -22,7 +22,12 @@ SERVICE_FILE="/etc/systemd/system/tarmac-agent.service"
 
 mkdir -p "${INSTALL_DIR}"
 
-if [ -f "./dist/tarmac-agent" ]; then
+if [ -f "./tarmac-agent" ]; then
+  cp "./tarmac-agent" "${BIN_PATH}"
+  chmod +x "${BIN_PATH}"
+  EXEC_START="${BIN_PATH}"
+elif [ -f "./dist/tarmac-agent" ]; then
+  systemctl stop tarmac-agent >/dev/null 2>&1 || true
   cp "./dist/tarmac-agent" "${BIN_PATH}"
   chmod +x "${BIN_PATH}"
   EXEC_START="${BIN_PATH}"

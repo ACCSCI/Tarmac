@@ -97,6 +97,63 @@ fn pick_available_port(preferred: u16) -> Result<u16, String> {
     Ok(port)
 }
 
+fn core_bin_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "tarmac-core.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "tarmac-core"
+    }
+}
+
+fn find_core_binary() -> Option<PathBuf> {
+    let bin = core_bin_name();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let direct = dir.join(bin);
+            if direct.is_file() {
+                return Some(direct);
+            }
+        }
+        for ancestor in exe.ancestors().take(6) {
+            let dist_bin = ancestor.join("dist").join(bin);
+            if dist_bin.is_file() {
+                return Some(dist_bin);
+            }
+            let binaries_dir = ancestor.join("src-tauri").join("binaries");
+            if let Ok(entries) = std::fs::read_dir(&binaries_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if !p.is_file() {
+                        continue;
+                    }
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if !name.starts_with("tarmac-core-") {
+                        continue;
+                    }
+                    #[cfg(target_os = "windows")]
+                    if name.ends_with(".exe") {
+                        return Some(p);
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    if !name.ends_with(".exe") {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let dist_bin = cwd.join("dist").join(bin);
+        if dist_bin.is_file() {
+            return Some(dist_bin);
+        }
+    }
+    None
+}
+
 fn find_core_script() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -139,13 +196,20 @@ fn start_backend_inner(state: &LocalBackendState) -> Result<BackendStatus, Strin
     *port_guard = port;
     let url = format!("http://127.0.0.1:{port}");
 
-    let script = find_core_script()
-        .ok_or_else(|| "Cannot locate packages/core/src/server.ts for local backend".to_string())?;
+    let mut cmd = if let Some(core_bin) = find_core_binary() {
+        Command::new(core_bin)
+    } else if let Some(script) = find_core_script() {
+        let mut c = Command::new("bun");
+        c.arg("run").arg(script);
+        c
+    } else {
+        return Err(
+            "Cannot locate bundled tarmac-core binary or packages/core/src/server.ts for local backend"
+                .to_string(),
+        );
+    };
 
-    let mut cmd = Command::new("bun");
-    cmd.arg("run")
-        .arg(&script)
-        .env("HOST", "127.0.0.1")
+    cmd.env("HOST", "127.0.0.1")
         .env("PORT", port.to_string())
         .env("TARMAC_LOCAL_MODE", "true")
         .stdin(Stdio::null())
@@ -160,7 +224,7 @@ fn start_backend_inner(state: &LocalBackendState) -> Result<BackendStatus, Strin
 
     let child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to start local Tarmac backend via bun: {e}"))?;
+        .map_err(|e| format!("Failed to start local Tarmac backend: {e}"))?;
     *guard = Some(child);
 
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -955,24 +1019,24 @@ fn install_local_agent(
 
     #[cfg(target_os = "windows")]
     {
-        let esc = |s: &str| s.replace('`', "``").replace('"', "`\"");
+        let sq = |s: &str| s.replace('\'', "''");
         let start_script_path = install_dir.join("start-agent.ps1");
         let ps_body = format!(
-            "$env:TARMAC_CORE_URL = \"{}\"\r\n\
-             $env:TARMAC_DEVICE_ID = \"{}\"\r\n\
-             $env:TARMAC_AGENT_TOKEN = \"{}\"\r\n\
-             $env:TARMAC_SIGNING_SECRET = \"{}\"\r\n\
-             $env:TARMAC_PROFILE = \"{}\"\r\n\
-             $env:TARMAC_AGENT_PORT = \"8788\"\r\n\
-             $env:TARMAC_DIRECT_URL = \"{}\"\r\n\
+            "$env:TARMAC_CORE_URL = '{}'\r\n\
+             $env:TARMAC_DEVICE_ID = '{}'\r\n\
+             $env:TARMAC_AGENT_TOKEN = '{}'\r\n\
+             $env:TARMAC_SIGNING_SECRET = '{}'\r\n\
+             $env:TARMAC_PROFILE = '{}'\r\n\
+             $env:TARMAC_AGENT_PORT = '8788'\r\n\
+             $env:TARMAC_DIRECT_URL = '{}'\r\n\
              $SelfDir = Split-Path -Parent $MyInvocation.MyCommand.Path\r\n\
              & \"$SelfDir\\tarmac-agent.exe\" 1>> \"$SelfDir\\agent.log\" 2>> \"$SelfDir\\agent.err.log\"\r\n",
-            esc(&clean_core),
-            esc(&device_id),
-            esc(&agent_token),
-            esc(&signing_secret),
-            esc(&clean_profile),
-            esc(&clean_direct)
+            sq(&clean_core),
+            sq(&device_id),
+            sq(&agent_token),
+            sq(&signing_secret),
+            sq(&clean_profile),
+            sq(&clean_direct)
         );
         std::fs::write(&start_script_path, ps_body)
             .map_err(|e| format!("Failed to write {}: {e}", start_script_path.display()))?;
@@ -989,12 +1053,17 @@ fn install_local_agent(
              }}; \
              $Action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{script_esc}\"'; \
              $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1); \
+             $Registered = $false; \
              if ($IsAdmin) {{ \
-               $T1 = New-ScheduledTaskTrigger -AtStartup; \
-               $T2 = New-ScheduledTaskTrigger -AtLogOn; \
-               $P = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest; \
-               Register-ScheduledTask -TaskName 'TarmacAgent' -Action $Action -Trigger @($T1,$T2) -Principal $P -Settings $Settings -Force | Out-Null; \
-             }} else {{ \
+               try {{ \
+                 $T1 = New-ScheduledTaskTrigger -AtStartup; \
+                 $T2 = New-ScheduledTaskTrigger -AtLogOn; \
+                 $P = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest; \
+                 Register-ScheduledTask -TaskName 'TarmacAgent' -Action $Action -Trigger @($T1,$T2) -Principal $P -Settings $Settings -Force | Out-Null; \
+                 $Registered = $true; \
+               }} catch {{}} \
+             }}; \
+             if (-not $Registered) {{ \
                $T2 = New-ScheduledTaskTrigger -AtLogOn; \
                Register-ScheduledTask -TaskName 'TarmacAgent' -Action $Action -Trigger $T2 -Settings $Settings -Force | Out-Null; \
              }}; \
@@ -1038,11 +1107,23 @@ fn install_local_agent(
 
         #[cfg(target_os = "macos")]
         {
+            let xml_esc = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;")
+                    .replace('\'', "&apos;")
+            };
             let home = user_home_dir()?;
             let agents_dir = home.join("Library").join("LaunchAgents");
             std::fs::create_dir_all(&agents_dir)
                 .map_err(|e| format!("Failed to create LaunchAgents dir: {e}"))?;
             let plist_path = agents_dir.join("com.tarmac.agent.plist");
+            let cmd_line = format!(
+                "set -a && source \"{}\" && exec \"{}\"",
+                env_path.display(),
+                exe_target.display()
+            );
             let plist = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
                  <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -1050,23 +1131,41 @@ fn install_local_agent(
                    <key>Label</key><string>com.tarmac.agent</string>\n\
                    <key>ProgramArguments</key><array>\n\
                      <string>/bin/bash</string><string>-lc</string>\n\
-                     <string>set -a &amp;&amp; source \"{}\" &amp;&amp; exec \"{}\"</string>\n\
+                     <string>{}</string>\n\
                    </array>\n\
                    <key>RunAtLoad</key><true/>\n\
                    <key>KeepAlive</key><true/>\n\
                    <key>StandardOutPath</key><string>{}/agent.log</string>\n\
                    <key>StandardErrorPath</key><string>{}/agent.err.log</string>\n\
                  </dict></plist>\n",
-                env_path.display(),
-                exe_target.display(),
-                install_dir.display(),
-                install_dir.display()
+                xml_esc(&cmd_line),
+                xml_esc(&install_dir.to_string_lossy()),
+                xml_esc(&install_dir.to_string_lossy())
             );
             std::fs::write(&plist_path, plist)
                 .map_err(|e| format!("Failed to write {}: {e}", plist_path.display()))?;
-            let _ = Command::new("launchctl").args(["unload", &plist_path.to_string_lossy()]).output();
+            let uid = Command::new("id")
+                .arg("-u")
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let plist_str = plist_path.to_string_lossy().to_string();
+            if !uid.is_empty() {
+                let domain = format!("gui/{uid}");
+                let _ = Command::new("launchctl").args(["bootout", &domain, &plist_str]).output();
+                let boot = Command::new("launchctl").args(["bootstrap", &domain, &plist_str]).output();
+                if boot.map(|o| o.status.success()).unwrap_or(false) {
+                    return Ok(format!(
+                        "Installed and started Tarmac Agent in {}",
+                        install_dir.display()
+                    ));
+                }
+            }
+            let _ = Command::new("launchctl").args(["unload", &plist_str]).output();
             let out = Command::new("launchctl")
-                .args(["load", "-w", &plist_path.to_string_lossy()])
+                .args(["load", "-w", &plist_str])
                 .output()
                 .map_err(|e| format!("Failed to load launchd agent: {e}"))?;
             if !out.status.success() {

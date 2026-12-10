@@ -854,7 +854,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   // ---- System ----
 
   app.get('/api/v1/health', (c) =>
-    c.json({ ok: true, runtime, version: '0.1.0', now: nowIso() }),
+    c.json({ ok: true, runtime, version: '0.2.0', now: nowIso() }),
   );
 
   app.get('/api/v1/setup/status', async (c) => {

@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (e.g. v0.2.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build CLI & Agent (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -53,7 +53,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.5'
 
       - name: Install dependencies
         run: bun install
@@ -68,23 +68,111 @@ jobs:
             --outfile release-stage/tarmac-${{ matrix.target }}/tarmac-agent${{ matrix.ext }}
           cp README.md release-stage/tarmac-${{ matrix.target }}/
           if [ "${{ matrix.archive }}" = "tar.gz" ]; then
-            cp deploy/install-agent.sh release-stage/tarmac-${{ matrix.target }}/
+            cp docs-site/install-agent.sh release-stage/tarmac-${{ matrix.target }}/install-agent.sh
+            chmod +x release-stage/tarmac-${{ matrix.target }}/install-agent.sh
             tar -czf tarmac-${{ matrix.target }}.tar.gz -C release-stage tarmac-${{ matrix.target }}
           else
-            cp deploy/install-agent.ps1 release-stage/tarmac-${{ matrix.target }}/
-            powershell -NoProfile -Command "Compress-Archive -Path 'release-stage/tarmac-${{ matrix.target }}/*' -DestinationPath 'tarmac-${{ matrix.target }}.zip' -Force"
+            cp docs-site/install-agent.ps1 release-stage/tarmac-${{ matrix.target }}/install-agent.ps1
+            powershell -NoProfile -Command "Compress-Archive -Path 'release-stage/tarmac-${{ matrix.target }}' -DestinationPath 'tarmac-${{ matrix.target }}.zip' -Force"
           fi
 
-      - name: Upload artifact
+      - name: Upload CLI & Agent artifact
         uses: actions/upload-artifact@v4
         with:
           name: tarmac-${{ matrix.target }}
           path: tarmac-${{ matrix.target }}.${{ matrix.archive }}
           retention-days: 1
 
+  build-desktop:
+    name: Build Desktop GUI (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+            bundles: nsis,msi
+          - os: macos-latest
+            target: macos-arm64
+            bundles: dmg
+          - os: ubuntu-22.04
+            target: linux-x64
+            bundles: deb,appimage
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10'
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install Tauri CLI
+        shell: bash
+        run: |
+          if ! cargo tauri --version >/dev/null 2>&1; then
+            cargo install tauri-cli --version "^2" --locked
+          fi
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web assets & core sidecar
+        run: |
+          pnpm --filter @tarmac/web build
+          node packages/desktop/scripts/prepare-sidecar.mjs
+
+      - name: Bundle Tauri Desktop installers
+        working-directory: packages/desktop
+        run: cargo tauri build --bundles ${{ matrix.bundles }}
+
+      - name: Collect desktop installers
+        shell: bash
+        run: |
+          mkdir -p desktop-stage
+          BUNDLE_DIR="packages/desktop/src-tauri/target/release/bundle"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            SETUP_EXE=$(find "$BUNDLE_DIR/nsis" -name "*-setup.exe" | head -n 1 || true)
+            [ -n "$SETUP_EXE" ] && cp "$SETUP_EXE" "desktop-stage/tarmac-desktop-windows-x64-setup.exe"
+            MSI_FILE=$(find "$BUNDLE_DIR/msi" -name "*.msi" | head -n 1 || true)
+            [ -n "$MSI_FILE" ] && cp "$MSI_FILE" "desktop-stage/tarmac-desktop-windows-x64.msi"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            DMG_FILE=$(find "$BUNDLE_DIR/dmg" -name "*.dmg" | head -n 1 || true)
+            [ -n "$DMG_FILE" ] && cp "$DMG_FILE" "desktop-stage/tarmac-desktop-macos-arm64.dmg"
+          else
+            APPIMAGE=$(find "$BUNDLE_DIR/appimage" -name "*.AppImage" | head -n 1 || true)
+            [ -n "$APPIMAGE" ] && cp "$APPIMAGE" "desktop-stage/tarmac-desktop-linux-x64.AppImage"
+            DEB_FILE=$(find "$BUNDLE_DIR/deb" -name "*.deb" | head -n 1 || true)
+            [ -n "$DEB_FILE" ] && cp "$DEB_FILE" "desktop-stage/tarmac-desktop-linux-x64.deb"
+          fi
+          ls -la desktop-stage
+
+      - name: Upload Desktop installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarmac-desktop-${{ matrix.target }}
+          path: desktop-stage/*
+          retention-days: 1
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-desktop]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -104,6 +192,6 @@ jobs:
           gh release create "$TAG_NAME" dist-artifacts/* \
             --repo "${{ github.repository }}" \
             --title "Tarmac $TAG_NAME" \
-            --notes "Prebuilt zero-dependency binaries for Tarmac CLI & Agent across Windows, macOS (Apple Silicon & Intel), and Linux (x64 & ARM64)." \
+            --notes "Prebuilt Desktop GUI installers (with embedded Local Mode backend) + zero-dependency CLI & Agent binaries across Windows, macOS, and Linux." \
             --latest \
           || gh release upload "$TAG_NAME" dist-artifacts/* --repo "${{ github.repository }}" --clobber

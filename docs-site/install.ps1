@@ -54,7 +54,7 @@ if ($SkillOnly) {
   return
 }
 
-$DefaultDir = Join-Path $env:LOCALAPPDATA "Tarmac"
+$DefaultDir = Join-Path $HOME ".local"
 if (-not $InstallDir) {
   $InstallDir = $DefaultDir
 }
@@ -68,9 +68,10 @@ Write-Host "  Install location: $InstallDir" -ForegroundColor Cyan
 Write-Host ""
 
 $ZipUrl = "https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-windows-x64.zip"
-$TmpZip = Join-Path $env:TEMP "tarmac-windows-x64.zip"
-$TmpExtract = Join-Path $env:TEMP "tarmac-extract-$(Get-Random)"
+$TmpZip = Join-Path $env:TEMP ("tarmac-windows-x64-" + [guid]::NewGuid().ToString("N") + ".zip")
+$TmpExtract = Join-Path $env:TEMP ("tarmac-extract-" + [guid]::NewGuid().ToString("N"))
 
+$Downloaded = $false
 try {
   Write-Host "Downloading $ZipUrl..."
   Invoke-WebRequest -Uri $ZipUrl -OutFile $TmpZip -UseBasicParsing
@@ -84,9 +85,32 @@ try {
   if ($AgentBin) {
     Copy-Item $AgentBin.FullName (Join-Path $BinDir "tarmac-agent.exe") -Force
   }
+  $Downloaded = $true
+} catch {
+  Write-Warning "Prebuilt release download unavailable: $($_.Exception.Message)"
 } finally {
   Remove-Item $TmpZip -Force -ErrorAction SilentlyContinue
   Remove-Item $TmpExtract -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if (-not $Downloaded) {
+  if ((Get-Command bun -ErrorAction SilentlyContinue) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $SrcDir = Join-Path $env:TEMP ("tarmac-cli-src-" + [guid]::NewGuid().ToString("N"))
+    try {
+      Write-Host "Falling back to source compile via bun..." -ForegroundColor Yellow
+      git clone --depth 1 "https://github.com/ACCSCI/Tarmac.git" $SrcDir
+      Push-Location $SrcDir
+      bun install
+      bun build packages/cli/src/index.ts --compile --outfile (Join-Path $BinDir "tarmac.exe")
+      bun build packages/agent/src/index.ts --compile --outfile (Join-Path $BinDir "tarmac-agent.exe")
+      Pop-Location
+    } finally {
+      if ((Get-Location).Path -eq $SrcDir) { Pop-Location }
+      Remove-Item $SrcDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  } else {
+    throw "Prebuilt download failed and bun/git source fallback is unavailable."
+  }
 }
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")

@@ -23,7 +23,7 @@ import {
 import { ToggleSwitch } from './Primitives.tsx';
 import { CliSkillInstaller } from './CliSkillInstaller.tsx';
 
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 const GITHUB_REPO = 'ACCSCI/Tarmac';
 const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;

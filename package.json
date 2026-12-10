@@ -1,13 +1,17 @@
 {
   "name": "tarmac",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev:core": "pnpm --filter @tarmac/core dev",
     "dev:web": "pnpm --filter @tarmac/web dev",
     "dev:agent": "pnpm --filter @tarmac/agent dev",
-    "build": "pnpm -r build",
+    "build": "pnpm --filter @tarmac/shared --filter @tarmac/web --filter @tarmac/core --filter @tarmac/cli --filter @tarmac/agent build",
+    "build:desktop": "pnpm --filter @tarmac/desktop bundle",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
   },
