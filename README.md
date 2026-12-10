@@ -5,6 +5,16 @@
 
 ---
 
+## 界面预览（桌面端 GUI & 网页控制台）
+
+> 完整 5 屏交互式实景预览（机队总览 / 设备盘符与 GPU 详情 / 服务托管自愈 / AES-256 密码本 / 一键配置 CLI & Skill）请访问官网：**[https://accsci.github.io/Tarmac/#gui](https://accsci.github.io/Tarmac/#gui)**
+
+| 机队总览 · 多机算力与审计动态 | 设备详情 · RTX 4060 Ti 显存与全部磁盘盘符 |
+| :---: | :---: |
+| ![Tarmac 机队总览](./docs-site/screenshots/overview-zh.png) | ![Tarmac 设备详情与多盘符监控](./docs-site/screenshots/device-detail-zh.png) |
+
+---
+
 ## 一、你是哪种情况？（对号入座，不用背命令）
 
 1. **「我需要远程调用另一台机器上的显卡」**  

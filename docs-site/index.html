@@ -610,6 +610,195 @@
         .nav-links {
           display: none;
         }
+        .gui-caption-grid {
+          grid-template-columns: 1fr;
+        }
+        .gui-chips {
+          justify-content: flex-start;
+        }
+      }
+
+      /* Interactive GUI Showcase */
+      .gui-card {
+        border: 1px solid var(--border-strong);
+        border-radius: 14px;
+        background: var(--surface);
+        padding: 20px;
+        box-shadow: 0 22px 54px rgba(0, 0, 0, 0.24);
+      }
+
+      .gui-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+
+      .gui-frame {
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        overflow: hidden;
+        background: #0b0e12;
+        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.36);
+      }
+
+      .gui-chrome {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 14px;
+        background: #12161d;
+        border-bottom: 1px solid #222933;
+      }
+
+      .gui-chrome-title {
+        font-size: 11.5px;
+        color: #94a3b8;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .gui-zoom-btn {
+        border: 1px solid #2e3746;
+        background: #181e28;
+        color: #cbd5e1;
+        border-radius: 5px;
+        font-size: 11px;
+        padding: 3px 9px;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: all 140ms ease;
+      }
+
+      .gui-zoom-btn:hover {
+        border-color: var(--accent);
+        color: #fde68a;
+      }
+
+      .gui-viewport {
+        position: relative;
+        aspect-ratio: 16 / 10;
+        background: #0d1014;
+        cursor: zoom-in;
+        overflow: hidden;
+      }
+
+      .gui-viewport img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top center;
+        transition: opacity 180ms ease, transform 220ms ease;
+      }
+
+      .gui-viewport:hover img {
+        transform: scale(1.008);
+      }
+
+      .gui-viewport-hint {
+        position: absolute;
+        right: 12px;
+        bottom: 12px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        background: rgba(13, 16, 20, 0.84);
+        border: 1px solid rgba(245, 158, 11, 0.45);
+        color: #fde68a;
+        font-size: 11px;
+        backdrop-filter: blur(8px);
+        pointer-events: none;
+      }
+
+      .gui-caption-grid {
+        display: grid;
+        grid-template-columns: 1.4fr 1fr;
+        gap: 16px;
+        align-items: center;
+        margin-top: 16px;
+        padding: 14px 16px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg);
+      }
+
+      .gui-caption-title {
+        font-size: 14.5px;
+        font-weight: 600;
+        color: var(--ink);
+        margin-bottom: 4px;
+      }
+
+      .gui-caption-desc {
+        font-size: 12.5px;
+        color: var(--ink-2);
+        line-height: 1.6;
+      }
+
+      .gui-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-end;
+      }
+
+      .gui-chip {
+        font-size: 11px;
+        padding: 4px 9px;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+        background: var(--accent-soft);
+        color: var(--accent);
+        white-space: nowrap;
+      }
+
+      .gui-lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 90;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: rgba(6, 8, 12, 0.88);
+        backdrop-filter: blur(8px);
+      }
+
+      .gui-lightbox.open {
+        display: flex;
+      }
+
+      .gui-lightbox-inner {
+        position: relative;
+        max-width: min(1320px, 95vw);
+        max-height: 92vh;
+        border-radius: 10px;
+        overflow: hidden;
+        border: 1px solid var(--border-strong);
+        background: #0d1014;
+        box-shadow: 0 28px 80px rgba(0, 0, 0, 0.6);
+      }
+
+      .gui-lightbox-inner img {
+        display: block;
+        max-width: 100%;
+        max-height: calc(92vh - 44px);
+        object-fit: contain;
+      }
+
+      .gui-lightbox-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: #12161d;
+        border-bottom: 1px solid #222933;
+        font-size: 12px;
+        color: #cbd5e1;
       }
     </style>
   </head>
@@ -621,6 +810,7 @@
           <span>TARMAC</span>
         </a>
         <nav class="nav-links">
+          <a href="#gui" data-i18n="navGui">Interface</a>
           <a href="#scenarios" data-i18n="navScenarios">Pick Setup</a>
           <a href="#install" data-i18n="navInstall">Install</a>
           <a href="#quickstart" data-i18n="navGuide">How to Use</a>
@@ -656,6 +846,7 @@
           </p>
           <div style="display: flex; gap: 10px; flex-wrap: wrap">
             <a href="#scenarios" class="btn btn-primary" data-i18n="ctaScenarios">Copy AI Setup Prompt</a>
+            <a href="#gui" class="btn" data-i18n="ctaGui">See GUI</a>
             <a href="#install" class="btn" data-i18n="ctaInstall">One-Line Install</a>
             <a
               href="https://github.com/ACCSCI/Tarmac#readme"
@@ -702,6 +893,52 @@
             <button class="term-tab" data-demo="heal">04. self-heal</button>
           </div>
           <div class="term-body mono" id="termBody"></div>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE GUI SHOWCASE -->
+      <section id="gui">
+        <div class="section-head">
+          <h2 data-i18n="guiTitle">See what’s inside: Desktop GUI &amp; Web Control Plane</h2>
+          <p data-i18n="guiSub">
+            Real screenshots captured from Tarmac v0.2.1 (with sanitized demo devices) — inspect GPU VRAM, all disk drives, hosted services, encrypted secrets, and 1-click CLI/Skill setup.
+          </p>
+        </div>
+
+        <div class="gui-card">
+          <div class="gui-toolbar">
+            <div class="seg" id="guiSeg" style="flex-wrap: wrap">
+              <button type="button" class="active" data-view="overview" data-i18n="gTabOverview">Fleet Overview</button>
+              <button type="button" data-view="device-detail" data-i18n="gTabDevice">Device, GPU &amp; Disks</button>
+              <button type="button" data-view="service-detail" data-i18n="gTabService">Service &amp; Auto-Heal</button>
+              <button type="button" data-view="vault" data-i18n="gTabVault">AES-256 Vault</button>
+              <button type="button" data-view="settings" data-i18n="gTabSettings">1-Click CLI &amp; Skill</button>
+            </div>
+          </div>
+
+          <div class="gui-frame">
+            <div class="gui-chrome">
+              <div class="term-dots">
+                <span style="background: #ef4444"></span>
+                <span style="background: #f59e0b"></span>
+                <span style="background: #10b981"></span>
+              </div>
+              <span class="gui-chrome-title mono" id="guiChromeTitle">tarmac-control-plane · overview</span>
+              <button type="button" class="gui-zoom-btn mono" id="guiZoomBtn" data-i18n="guiZoomBtn">Zoom ↗</button>
+            </div>
+            <div class="gui-viewport" id="guiViewport">
+              <img id="guiShotImg" src="./screenshots/overview-zh.png" alt="Tarmac GUI Preview" loading="lazy" />
+              <span class="gui-viewport-hint mono" data-i18n="guiZoomHint">Click screenshot to inspect full resolution</span>
+            </div>
+          </div>
+
+          <div class="gui-caption-grid">
+            <div>
+              <div class="gui-caption-title" id="guiCapTitle"></div>
+              <div class="gui-caption-desc" id="guiCapDesc"></div>
+            </div>
+            <div class="gui-chips mono" id="guiChips"></div>
+          </div>
         </div>
       </section>
 
@@ -999,16 +1236,69 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
       </div>
     </footer>
 
+    <div class="gui-lightbox" id="guiLightbox" aria-hidden="true">
+      <div class="gui-lightbox-inner">
+        <div class="gui-lightbox-bar mono">
+          <span id="guiLightboxTitle">Tarmac GUI</span>
+          <button type="button" class="gui-zoom-btn" id="guiLightboxClose">✕ Esc</button>
+        </div>
+        <img id="guiLightboxImg" src="./screenshots/overview-zh.png" alt="Tarmac GUI Fullscreen" />
+      </div>
+    </div>
+
     <script>
       const I18N = {
         zh: {
+          navGui: 'GUI 界面',
           navScenarios: '场景向导',
           navInstall: '一键安装',
           navGuide: '怎么用',
           navArch: '架构',
           navFeat: '核心能力',
           navCompare: '对比',
+          ctaGui: '查看软件界面',
           ctaScenarios: '复制 AI 安装提示词',
+          guiTitle: '所见即所得：Tarmac 桌面端 & 网页端控制台实景',
+          guiSub: '以下为 Tarmac v0.2.1 真实界面截图（已使用演示设备数据脱敏）：一眼掌握多机 CPU/内存/全部磁盘盘符与显卡显存、托管服务自愈、加密密码本以及 CLI / Skill 一键配置。',
+          gTabOverview: '1. 机队总览',
+          gTabDevice: '2. 设备详情 · GPU 与多盘符',
+          gTabService: '3. 服务托管与自愈',
+          gTabVault: '4. AES-256 密码本',
+          gTabSettings: '5. 一键安装 CLI & Skill',
+          guiZoomBtn: '放大原图 ↗',
+          guiZoomHint: '点击画面可放大查看 2x 高清细节',
+          guiViews: {
+            'overview': {
+              bar: 'tarmac-desktop · /overview — 机队总览与实时审计',
+              title: '一眼看清全部 Windows 台式机、家用服务器与云端 VPS',
+              desc: '卡片直接展示机器型号、系统版本、CPU/RAM/磁盘、NVIDIA 显卡显存余量与在线状态；右侧实时滚动 AI Agent 与人类操作的审计动态，点击任意卡片即可下钻详情。',
+              chips: ['Windows / Linux / macOS 混管', 'GPU 显存与温度直出', '低频心跳 0 轮询省 CPU']
+            },
+            'device-detail': {
+              bar: 'tarmac-desktop · /devices/gpu-workstation — 设备详情',
+              title: '点进单台设备：全部磁盘盘符、显卡实时负载、直连端点与端口',
+              desc: '完整展示硬件规格、C:\\/D:\\/E:\\/F:\\ 等全部磁盘分区使用率（支持鼠标悬停滚动超长路径 + 点击复制）、直连 URL 与全部开放端口，也支持随时修改心跳与离线告警策略。',
+              chips: ['多盘符独立监控', 'RTX 4060 Ti 显存采集', '端口搜索与快捷 CLI']
+            },
+            'service-detail': {
+              bar: 'tarmac-desktop · /services/comfyui-worker — 服务配置与自愈',
+              title: 'Docker 与非 Docker 进程同台托管，挂了自动拉起并告警',
+              desc: 'Python/Node/Bun/EXE 进程、Docker、Compose、systemd、WinService 全部统一配置；直接编辑工作目录、启动命令、--secret-ref 密钥注入和 HTTP/TCP 健康检查。',
+              chips: ['异常指数退避自愈', '--secret-ref 无明文注入', '一键复制服务控制 CLI']
+            },
+            'vault': {
+              bar: 'tarmac-desktop · /vault — AES-256-GCM 加密密码本',
+              title: '告别项目根目录满地明文 .env，密钥按设备和作用域严格隔离',
+              desc: '所有 API Key、数据库连接串、算力机 SSH 私钥加密存放在控制面；AI 助手仅在获批权限后可按需使用 --secret-ref 注入运行，每次读取都记入审计日志。',
+              chips: ['AES-256-GCM 加密', '直读 / 仅注入双模式', '每次调用全程审计']
+            },
+            'settings': {
+              bar: 'tarmac-desktop · /settings — 模式切换与一键装好 CLI & Skill',
+              title: '安装桌面端后无需背命令，本机/云端切换 & AI 接入一屏搞定',
+              desc: '支持 Windows PowerShell / macOS / Linux 一键复制 CLI + Agent + 全局 Skill 安装命令（在桌面端内更支持点击按钮直接自动完成本机配置），并内置版本检查更新。',
+              chips: ['本机免登录 + 云端并存', '一键安装全局 Skill', '内置版本检查与引导']
+            }
+          },
           scenTitle: '零基础也能用：选你的情况，复制一段话交给 AI 帮你配',
           scenSub: '把 Tarmac 当成「AI 编程助手的跨设备遥控器 + 加密密码本」。不懂服务器/Tailscale 也没关系，把对应提示词粘给 Cursor / Claude Code / Antigravity，让 AI 替你搞定。',
           sTabGpu: '① 远程用另一台机器的显卡',
@@ -1045,11 +1335,6 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
               prompt: '我想把一台新的电脑或服务器接入我的 Tarmac 控制面。请先问我 3 个简单问题（不要问复杂术语）：\n1. 这台机器是 Linux、Windows 还是 macOS？\n2. 我平时能通过 SSH 还是直接在它桌面上敲命令操作它？\n3. 它属于哪种网络：有公网 IP 的云服务器 / 和我当前电脑在同一 Wi-Fi / 跨外网的家里电脑（如果是家里电脑但没听过 Tailscale，先用大白话教我 2 分钟装好免费 Tailscale 或 Cloudflare Tunnel）。\n拿到答案后，请用 `tarmac devices register` 注册设备，执行 `install-agent.sh` / `install-agent.ps1` 安装开机自启并放行 8788，最后跑一条测试命令验证在线与 GPU/端口信息正常。'
             }
           },
-          navInstall: '一键安装',
-          navGuide: '怎么用',
-          navArch: '架构',
-          navFeat: '核心能力',
-          navCompare: '对比',
           guideTitle: '3 分钟让你的本地 AI Agent 用上 Tarmac',
           guideSub: '安装后，本机模式可零配置免密直连（--profile local）；云端工作区在浏览器一键授权一次，即可通过 Skill / MCP / CLI 同时调度本机与云端。',
           g1Title: '1. 本机免密直连 / 云端浏览器授权',
@@ -1109,13 +1394,56 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
           ],
         },
         en: {
+          navGui: 'Interface',
           navScenarios: 'Pick Setup',
           navInstall: 'Install',
           navGuide: 'How to Use',
           navArch: 'Architecture',
           navFeat: 'Capabilities',
           navCompare: 'Compare',
+          ctaGui: 'See GUI',
           ctaScenarios: 'Copy AI Setup Prompt',
+          guiTitle: 'See what’s inside: Desktop GUI & Web Control Plane',
+          guiSub: 'Actual screenshots from Tarmac v0.2.1 (with sanitized demo hosts) — inspect GPU VRAM, all disk partitions, hosted services with auto-healing, AES-256 Vault, and 1-click CLI/Skill setup.',
+          gTabOverview: '1. Fleet Overview',
+          gTabDevice: '2. Device, GPU & Disks',
+          gTabService: '3. Service & Auto-Heal',
+          gTabVault: '4. AES-256 Vault',
+          gTabSettings: '5. Settings & 1-Click Skill',
+          guiZoomBtn: 'Full View ↗',
+          guiZoomHint: 'Click screenshot to inspect full resolution',
+          guiViews: {
+            'overview': {
+              bar: 'tarmac-desktop · /overview — Fleet Overview & Live Audit',
+              title: 'Every Windows desktop, homelab server & cloud VPS in one view',
+              desc: 'Cards surface hardware model, OS release, CPU/RAM/disk usage, NVIDIA GPU free VRAM, and online status alongside a live audit stream of every AI and human action.',
+              chips: ['Win / Linux / macOS Mixed', 'Real-time GPU VRAM & Temp', 'Zero-polling Heartbeats']
+            },
+            'device-detail': {
+              bar: 'tarmac-desktop · /devices/gpu-workstation — Device Detail',
+              title: 'Drill into any host: every disk drive, GPU load, endpoints & ports',
+              desc: 'Shows CPU, RAM, RTX 4060 Ti VRAM, all physical drives (C:\\ through F:\\) with hover-scroll marquee paths & click-to-copy, Tailscale/SSH endpoints, and searchable listening ports.',
+              chips: ['All Disks Monitored', 'RTX 4060 Ti Telemetry', 'Ports & Quick CLI']
+            },
+            'service-detail': {
+              bar: 'tarmac-desktop · /services/comfyui-worker — Service & Auto-Heal',
+              title: 'Manage Docker and bare processes together with automatic recovery',
+              desc: 'Edit runner, command, cwd, ports, environment variables, Vault --secret-ref injections, and HTTP/TCP health checks with exponential backoff restarts and alerts.',
+              chips: ['Backoff Auto-Recover', 'Zero-Plaintext Secret Refs', 'Copy-Ready Service CLI']
+            },
+            'vault': {
+              bar: 'tarmac-desktop · /vault — AES-256-GCM Encrypted Vault',
+              title: 'Keep plaintext .env files out of repos with scoped runtime injection',
+              desc: 'Store API keys, database URLs, and ephemeral SSH keys encrypted at rest. Scoped AI tokens inject credentials via --secret-ref without seeing raw values, all audited.',
+              chips: ['AES-256-GCM At Rest', 'Read vs Inject-Only Modes', 'Full Access Audit Log']
+            },
+            'settings': {
+              bar: 'tarmac-desktop · /settings — Modes & One-Click CLI/Skill Setup',
+              title: 'Switch Local & Cloud workspaces and wire up your AI Agent in seconds',
+              desc: 'Includes theme/locale switches, one-click CLI + Agent + global Skill setup for Claude Code / Cursor / Antigravity, interactive driver Tour replay, and release checks.',
+              chips: ['Local + Cloud Parallel', 'Global Skill Auto-Discovery', 'Built-in Tour & Updater']
+            }
+          },
           scenTitle: 'New to servers? Pick your scenario, copy 1 prompt to your AI.',
           scenSub: 'Think of Tarmac as a remote control + encrypted vault for your AI coding agents. No DevOps background required — paste the matching prompt into Cursor, Claude Code, or Antigravity and let your AI handle the setup.',
           sTabGpu: '1. Remote GPU Box',
@@ -1152,11 +1480,6 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
               prompt: 'I want to connect a new PC or server into my Tarmac control plane. Please ask me 3 simple questions first:\n1. Is the machine Linux, Windows, or macOS?\n2. Can I access it via SSH or run a command directly on its terminal?\n3. What network is it on: a VPS with a public IP, a computer on my same Wi-Fi, or a home PC across the internet? (If it is a home PC and I have never used Tailscale, briefly explain and show me how to install free Tailscale or Cloudflare Tunnel first.)\nOnce answered, register the device with `tarmac devices register`, run `install-agent.sh` or `install-agent.ps1` for auto-start + port 8788 firewall setup, and run one test command to confirm it is online.'
             }
           },
-          navInstall: 'Install',
-          navGuide: 'How to Use',
-          navArch: 'Architecture',
-          navFeat: 'Capabilities',
-          navCompare: 'Compare',
           guideTitle: 'How to connect your local AI Agent (3 minutes)',
           guideSub: 'Desktop Local Mode works zero-config (--profile local). Sign in once for Cloud Mode — then give your agent Skill, MCP, or CLI.',
           g1Title: '1. Local Zero-Auth or Browser Login',
@@ -1254,6 +1577,7 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
       let locale = (localStorage.getItem('tarmac_site_lang') || (navigator.language.startsWith('zh') ? 'zh' : 'en')) === 'zh' ? 'zh' : 'en';
       let theme = localStorage.getItem('tarmac_site_theme') || 'dark';
       let currentMode = 'all';
+      let currentGuiView = 'overview';
       let currentScen = 'gpu';
       let currentOs = navigator.userAgent.toLowerCase().includes('win') ? 'win' : 'unix';
 
@@ -1265,6 +1589,45 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
       function applyTheme() {
         document.documentElement.setAttribute('data-theme', theme);
         document.getElementById('themeBtn').textContent = theme === 'dark' ? '☀' : '☾';
+      }
+
+      function renderGuiShowcase() {
+        const view = I18N[locale].guiViews?.[currentGuiView];
+        if (!view) return;
+        const shotPath = `./screenshots/${currentGuiView}-${locale}.png`;
+        const imgEl = document.getElementById('guiShotImg');
+        const chromeEl = document.getElementById('guiChromeTitle');
+        const capTitleEl = document.getElementById('guiCapTitle');
+        const capDescEl = document.getElementById('guiCapDesc');
+        const chipsEl = document.getElementById('guiChips');
+        const lbImg = document.getElementById('guiLightboxImg');
+        const lbTitle = document.getElementById('guiLightboxTitle');
+        if (imgEl) {
+          imgEl.src = shotPath;
+          imgEl.alt = view.title;
+        }
+        if (chromeEl) chromeEl.textContent = view.bar;
+        if (capTitleEl) capTitleEl.textContent = view.title;
+        if (capDescEl) capDescEl.textContent = view.desc;
+        if (chipsEl) {
+          chipsEl.innerHTML = view.chips.map((c) => `<span class="gui-chip">${c}</span>`).join('');
+        }
+        if (lbImg) lbImg.src = shotPath;
+        if (lbTitle) lbTitle.textContent = view.bar;
+      }
+
+      function openGuiLightbox() {
+        const lb = document.getElementById('guiLightbox');
+        if (!lb) return;
+        lb.classList.add('open');
+        lb.setAttribute('aria-hidden', 'false');
+      }
+
+      function closeGuiLightbox() {
+        const lb = document.getElementById('guiLightbox');
+        if (!lb) return;
+        lb.classList.remove('open');
+        lb.setAttribute('aria-hidden', 'true');
       }
 
       function renderScenario() {
@@ -1349,6 +1712,7 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
           )
           .join('');
 
+        renderGuiShowcase();
         renderScenario();
       }
 
@@ -1364,11 +1728,30 @@ tarmac auth login --profile cloud --url https://ops.example.com</pre>
         applyTheme();
       };
 
+      document.getElementById('guiSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        currentGuiView = btn.dataset.view;
+        document.querySelectorAll('#guiSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+        renderGuiShowcase();
+      });
+
+      document.getElementById('guiViewport').addEventListener('click', openGuiLightbox);
+      document.getElementById('guiZoomBtn').addEventListener('click', openGuiLightbox);
+      document.getElementById('guiLightboxClose').addEventListener('click', closeGuiLightbox);
+      document.getElementById('guiLightbox').addEventListener('click', (e) => {
+        if (e.target.id === 'guiLightbox') closeGuiLightbox();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeGuiLightbox();
+      });
+
       document.getElementById('scenSeg').addEventListener('click', (e) => {
         const btn = e.target.closest('button');
         if (!btn) return;
         currentScen = btn.dataset.scen;
         document.querySelectorAll('#scenSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+        renderGuiShowcase();
         renderScenario();
       });
 
