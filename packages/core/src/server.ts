@@ -95,6 +95,7 @@ const app = createApp({
   runtime: 'bun',
   notifier,
   alertEmailTo: process.env.TARMAC_ALERT_EMAIL_TO,
+  alertWebhookUrl: process.env.TARMAC_ALERT_WEBHOOK_URL,
   authBaseUrl: process.env.BETTER_AUTH_URL ?? `http://127.0.0.1:${port}`,
   allowedEmails: process.env.TARMAC_ALLOWED_EMAILS?.split(','),
   requireSetup,
@@ -183,7 +184,12 @@ if (hasWebDist) {
 
 const OFFLINE_CHECK_INTERVAL_MS = 60_000;
 const offlineTimer = setInterval(() => {
-  void checkOfflineAlerts({ db, notifier }).catch((err) => {
+  void checkOfflineAlerts({
+    db,
+    notifier,
+    alertEmailTo: process.env.TARMAC_ALERT_EMAIL_TO,
+    alertWebhookUrl: process.env.TARMAC_ALERT_WEBHOOK_URL,
+  }).catch((err) => {
     console.error('[tarmac:core] offline alert check failed', err);
   });
 }, OFFLINE_CHECK_INTERVAL_MS);

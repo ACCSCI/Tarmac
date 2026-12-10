@@ -181,6 +181,11 @@ const SCHEMA_STATEMENTS: string[] = [
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
   'CREATE INDEX IF NOT EXISTS idx_services_device ON services (device_id)',
   'CREATE INDEX IF NOT EXISTS idx_secrets_scope ON secrets (scope)',
   'CREATE INDEX IF NOT EXISTS idx_secrets_device ON secrets (device_id)',

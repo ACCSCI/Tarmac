@@ -84,7 +84,14 @@ beforeAll(async () => {
       return { notified: true, channels: ['test'] };
     },
   };
-  app = createApp({ db, masterKey: MASTER_KEY, runtime: 'bun', notifier, requireSetup: false });
+  app = createApp({
+    db,
+    masterKey: MASTER_KEY,
+    runtime: 'bun',
+    notifier,
+    alertEmailTo: 'default-ops@tarmac.test',
+    requireSetup: false,
+  });
   adminToken = await seedToken('admin', fullAdminScope);
 
   const res = await api('/api/v1/devices', {
@@ -653,6 +660,100 @@ describe('@tarmac/core control plane', () => {
     const auditRes = await api('/api/v1/audit?limit=100', { token: adminToken });
     const audit = (await auditRes.json()) as { logs: Array<{ action: string }> };
     expect(audit.logs.some((log) => log.action === 'alert.test')).toBe(true);
+  });
+
+  test('admin can configure alert recipient emails and webhook URL online', async () => {
+    const initialRes = await api('/api/v1/alerts/settings', { token: adminToken });
+    expect(initialRes.status).toBe(200);
+    const initial = (await initialRes.json()) as {
+      emailTo: string;
+      envEmailTo: string | null;
+      overrideEmailTo: string | null;
+      emailSenderConfigured: boolean;
+    };
+    expect(initial.emailTo).toBe('default-ops@tarmac.test');
+    expect(initial.envEmailTo).toBe('default-ops@tarmac.test');
+    expect(initial.overrideEmailTo).toBeNull();
+    expect(initial.emailSenderConfigured).toBe(true);
+
+    // Invalid email / webhook URL return 400
+    const badEmailRes = await api('/api/v1/alerts/settings', {
+      method: 'PUT',
+      token: adminToken,
+      body: { emailTo: 'not-an-email' },
+    });
+    expect(badEmailRes.status).toBe(400);
+
+    const badWebhookRes = await api('/api/v1/alerts/settings', {
+      method: 'PUT',
+      token: adminToken,
+      body: { webhookUrl: 'ftp://invalid.example.com/hook' },
+    });
+    expect(badWebhookRes.status).toBe(400);
+
+    // Update recipient list + webhook URL
+    const updateRes = await api('/api/v1/alerts/settings', {
+      method: 'PUT',
+      token: adminToken,
+      body: {
+        emailTo: 'primary@tarmac.test, second@tarmac.test',
+        webhookUrl: 'https://hooks.example.com/tarmac-alerts',
+      },
+    });
+    expect(updateRes.status).toBe(200);
+    const updated = (await updateRes.json()) as {
+      emailTo: string;
+      webhookUrl: string;
+      overrideEmailTo: string | null;
+      channels: string[];
+    };
+    expect(updated.emailTo).toBe('primary@tarmac.test, second@tarmac.test');
+    expect(updated.overrideEmailTo).toBe('primary@tarmac.test, second@tarmac.test');
+    expect(updated.webhookUrl).toBe('https://hooks.example.com/tarmac-alerts');
+    expect(updated.channels).toContain('webhook');
+
+    // Sending test alert uses overridden recipients + webhook
+    const before = notificationMessages.length;
+    const testRes = await api('/api/v1/alerts/test', { method: 'POST', token: adminToken });
+    expect(testRes.status).toBe(200);
+    const lastMsg = notificationMessages[before];
+    expect(lastMsg?.to).toBe('primary@tarmac.test, second@tarmac.test');
+    expect(lastMsg?.webhookUrl).toBe('https://hooks.example.com/tarmac-alerts');
+
+    // checkOfflineAlerts also reads persisted alert settings override
+    const stale = new Date(Date.now() - 7_200_000).toISOString();
+    await db.run(
+      'UPDATE devices SET sleep_policy = ?, offline_alert = 1, offline_grace_seconds = 60, last_seen_at = ? WHERE id = ?',
+      ['always_on', stale, deviceId],
+    );
+    await db.run("DELETE FROM alert_events WHERE device_id = ? AND type = 'device_offline'", [deviceId]);
+    const sentEmails: Array<{ to: string; subject: string; text: string }> = [];
+    const offlineCheck = await checkOfflineAlerts({
+      db,
+      alertEmailTo: 'default-ops@tarmac.test',
+      sendEmail: async (msg) => {
+        sentEmails.push(msg);
+      },
+      now: Date.now(),
+    });
+    expect(offlineCheck.alerted).toBe(1);
+    expect(sentEmails[0]?.to).toBe('primary@tarmac.test, second@tarmac.test');
+
+    // Clearing overrides reverts to env default
+    const clearRes = await api('/api/v1/alerts/settings', {
+      method: 'PUT',
+      token: adminToken,
+      body: { emailTo: '', webhookUrl: '' },
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = (await clearRes.json()) as {
+      emailTo: string;
+      webhookUrl: string;
+      overrideEmailTo: string | null;
+    };
+    expect(cleared.overrideEmailTo).toBeNull();
+    expect(cleared.emailTo).toBe('default-ops@tarmac.test');
+    expect(cleared.webhookUrl).toBe('');
   });
 
   test('tasks can be created, listed, fetched and updated', async () => {

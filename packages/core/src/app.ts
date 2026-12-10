@@ -39,7 +39,12 @@ import type {
   TokenScope,
 } from '@tarmac/shared';
 import type { SqlDriver } from './db/driver.ts';
-import type { NotificationMessage, NotificationSeverity, Notifier } from './notifier.ts';
+import {
+  parseEmailRecipients,
+  type NotificationMessage,
+  type NotificationSeverity,
+  type Notifier,
+} from './notifier.ts';
 import { createBetterAuth, type TarmacBetterAuth } from './auth.ts';
 
 export type Runtime = 'bun' | 'cloudflare';
@@ -58,6 +63,7 @@ export interface CreateAppOptions {
   runtime: Runtime;
   sendEmail?: (msg: EmailMessage) => Promise<void>;
   alertEmailTo?: string;
+  alertWebhookUrl?: string;
   notifier?: Notifier;
   betterAuth?: TarmacBetterAuth;
   authBaseUrl?: string;
@@ -475,8 +481,81 @@ async function writeAudit(db: SqlDriver, input: AuditInput): Promise<void> {
   );
 }
 
+export interface AlertSettingsState {
+  emailTo: string;
+  webhookUrl: string;
+  overrideEmailTo: string | null;
+  overrideWebhookUrl: string | null;
+  envEmailTo: string | null;
+  envWebhookUrl: string | null;
+  emailSenderConfigured: boolean;
+  channels: string[];
+  updatedAt: string | null;
+}
+
+const ALERT_SETTINGS_KEY = 'alert_settings';
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+interface StoredAlertSettingsPayload {
+  emailTo?: string | null;
+  webhookUrl?: string | null;
+}
+
+async function loadAlertSettings(
+  db: SqlDriver,
+  opts: {
+    envEmailTo?: string;
+    envWebhookUrl?: string;
+    emailSenderConfigured: boolean;
+    baseChannels: string[];
+  },
+): Promise<AlertSettingsState> {
+  const envEmail = parseEmailRecipients(opts.envEmailTo).join(', ') || null;
+  const envWebhook = opts.envWebhookUrl?.trim() || null;
+
+  let overrideEmailTo: string | null = null;
+  let overrideWebhookUrl: string | null = null;
+  let updatedAt: string | null = null;
+
+  try {
+    const row = await db.queryOne<{ value: string; updated_at: string }>(
+      'SELECT value, updated_at FROM app_settings WHERE key = ?',
+      [ALERT_SETTINGS_KEY],
+    );
+    if (row?.value) {
+      const parsed = JSON.parse(row.value) as StoredAlertSettingsPayload;
+      if (parsed.emailTo) {
+        overrideEmailTo = parseEmailRecipients(parsed.emailTo).join(', ') || null;
+      }
+      if (parsed.webhookUrl) {
+        overrideWebhookUrl = parsed.webhookUrl.trim() || null;
+      }
+      updatedAt = row.updated_at;
+    }
+  } catch {
+    // Missing table or malformed row falls back cleanly to env configuration.
+  }
+
+  const emailTo = overrideEmailTo ?? envEmail ?? '';
+  const webhookUrl = overrideWebhookUrl ?? envWebhook ?? '';
+  const channels = new Set(opts.baseChannels);
+  if (webhookUrl) channels.add('webhook');
+
+  return {
+    emailTo,
+    webhookUrl,
+    overrideEmailTo,
+    overrideWebhookUrl,
+    envEmailTo: envEmail,
+    envWebhookUrl: envWebhook,
+    emailSenderConfigured: opts.emailSenderConfigured,
+    channels: [...channels],
+    updatedAt,
+  };
+}
+
 export function createApp(options: CreateAppOptions): Hono<AppEnv> {
-  const { db, masterKey, runtime, sendEmail, alertEmailTo, notifier } = options;
+  const { db, masterKey, runtime, sendEmail, alertEmailTo, alertWebhookUrl, notifier } = options;
   const localMode = options.localMode === true;
   const requireSetup = localMode ? false : (options.requireSetup ?? true);
   const app = new Hono<AppEnv>();
@@ -536,15 +615,37 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return betterAuthInstance;
   };
 
+  const getAlertSettingsState = () =>
+    loadAlertSettings(db, {
+      envEmailTo: alertEmailTo,
+      envWebhookUrl: alertWebhookUrl,
+      emailSenderConfigured: Boolean(sendEmail) || Boolean(notifier?.channels.some((ch) => ch !== 'webhook')),
+      baseChannels: notifier ? notifier.channels : sendEmail ? ['email'] : [],
+    });
+
   const notify = async (
     msg: NotificationMessage,
   ): Promise<{ notified: boolean; channels: string[] }> => {
-    if (notifier) {
-      return notifier.send(msg);
+    const isOtp = msg.metadata?.type === 'auth.otp';
+    let resolvedTo = msg.to;
+    let resolvedWebhook = msg.webhookUrl;
+    if (!isOtp && (resolvedTo === undefined || resolvedWebhook === undefined)) {
+      const stored = await getAlertSettingsState();
+      if (resolvedTo === undefined && stored.emailTo) {
+        resolvedTo = stored.emailTo;
+      }
+      if (resolvedWebhook === undefined && stored.webhookUrl) {
+        resolvedWebhook = stored.webhookUrl;
+      }
     }
-    if (sendEmail && alertEmailTo) {
+
+    if (notifier) {
+      return notifier.send({ ...msg, to: resolvedTo, webhookUrl: resolvedWebhook });
+    }
+    if (sendEmail && resolvedTo) {
+      const targetStr = Array.isArray(resolvedTo) ? resolvedTo.join(', ') : resolvedTo;
       try {
-        await sendEmail({ to: alertEmailTo, subject: msg.subject, text: msg.text });
+        await sendEmail({ to: targetStr, subject: msg.subject, text: msg.text });
         return { notified: true, channels: ['email'] };
       } catch {
         return { notified: false, channels: [] };
@@ -2485,6 +2586,79 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return c.json({ alerts: rows.map(mapAlert) });
   });
 
+  app.get('/api/v1/alerts/settings', async (c) => {
+    const settings = await getAlertSettingsState();
+    return c.json(settings);
+  });
+
+  app.put('/api/v1/alerts/settings', async (c) => {
+    const ctx = ensureAdmin(c);
+    const raw = (await c.req.json().catch(() => null)) as StoredAlertSettingsPayload | null;
+    if (!raw || typeof raw !== 'object') {
+      return c.json({ error: 'Invalid JSON body' }, 400);
+    }
+
+    const current = await getAlertSettingsState();
+    let nextEmailTo = current.overrideEmailTo;
+    let nextWebhookUrl = current.overrideWebhookUrl;
+
+    if ('emailTo' in raw) {
+      const trimmed = typeof raw.emailTo === 'string' ? raw.emailTo.trim() : '';
+      if (!trimmed) {
+        nextEmailTo = null;
+      } else {
+        const list = parseEmailRecipients(trimmed);
+        if (list.length === 0 || list.some((email) => !SIMPLE_EMAIL_RE.test(email))) {
+          return c.json({ error: 'Invalid email address in emailTo (use comma-separated valid emails)' }, 400);
+        }
+        nextEmailTo = list.join(', ');
+      }
+    }
+
+    if ('webhookUrl' in raw) {
+      const trimmed = typeof raw.webhookUrl === 'string' ? raw.webhookUrl.trim() : '';
+      if (!trimmed) {
+        nextWebhookUrl = null;
+      } else {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(trimmed);
+        } catch {
+          return c.json({ error: 'Invalid webhookUrl (must be a valid http:// or https:// URL)' }, 400);
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          return c.json({ error: 'webhookUrl must use http:// or https://' }, 400);
+        }
+        nextWebhookUrl = parsedUrl.toString();
+      }
+    }
+
+    const ts = nowIso();
+    await db.run(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      [
+        ALERT_SETTINGS_KEY,
+        JSON.stringify({ emailTo: nextEmailTo, webhookUrl: nextWebhookUrl }),
+        ts,
+      ],
+    );
+
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'alerts.settings.update',
+      resourceType: 'alert',
+      resourceId: ALERT_SETTINGS_KEY,
+      status: 'success',
+      detail: { emailConfigured: Boolean(nextEmailTo), webhookConfigured: Boolean(nextWebhookUrl) },
+    });
+
+    const updated = await getAlertSettingsState();
+    return c.json(updated);
+  });
+
   app.post('/api/v1/alerts/test', async (c) => {
     const ctx = ensureAdmin(c);
     const message = 'This is a test alert sent from the Tarmac control plane.';
@@ -2522,6 +2696,7 @@ export interface CheckOfflineAlertsOptions {
   db: SqlDriver;
   sendEmail?: (msg: EmailMessage) => Promise<void>;
   alertEmailTo?: string;
+  alertWebhookUrl?: string;
   notifier?: Notifier;
   now?: number;
 }
@@ -2534,8 +2709,14 @@ export interface CheckOfflineAlertsResult {
 export async function checkOfflineAlerts(
   options: CheckOfflineAlertsOptions,
 ): Promise<CheckOfflineAlertsResult> {
-  const { db, sendEmail, alertEmailTo, notifier } = options;
+  const { db, sendEmail, alertEmailTo, alertWebhookUrl, notifier } = options;
   const nowMs = options.now ?? Date.now();
+  const alertSettings = await loadAlertSettings(db, {
+    envEmailTo: alertEmailTo,
+    envWebhookUrl: alertWebhookUrl,
+    emailSenderConfigured: Boolean(sendEmail) || Boolean(notifier?.channels.some((ch) => ch !== 'webhook')),
+    baseChannels: notifier ? notifier.channels : sendEmail ? ['email'] : [],
+  });
   const devices = await db.query<DeviceRow>('SELECT * FROM devices WHERE offline_alert = 1');
   let checked = 0;
   let alerted = 0;
@@ -2567,15 +2748,17 @@ export async function checkOfflineAlerts(
     try {
       if (notifier) {
         const result = await notifier.send({
+          to: alertSettings.emailTo || undefined,
+          webhookUrl: alertSettings.webhookUrl || undefined,
           subject: `[Tarmac] Device ${device.name} is ${status}`,
           text: message,
           severity: 'critical',
           metadata: { deviceId: device.id, type: 'device_offline' },
         });
         notified = result.notified ? 1 : 0;
-      } else if (sendEmail && alertEmailTo) {
+      } else if (sendEmail && alertSettings.emailTo) {
         await sendEmail({
-          to: alertEmailTo,
+          to: alertSettings.emailTo,
           subject: `[Tarmac] Device ${device.name} is ${status}`,
           text: message,
         });

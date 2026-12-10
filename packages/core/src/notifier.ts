@@ -1,12 +1,31 @@
 export type NotificationSeverity = 'info' | 'warning' | 'critical';
 
 export interface NotificationMessage {
-  to?: string;
+  to?: string | string[];
+  webhookUrl?: string;
   subject: string;
   text: string;
   html?: string;
   severity?: NotificationSeverity;
   metadata?: Record<string, unknown>;
+}
+
+/** Split comma/semicolon/newline separated recipient addresses into a clean list. */
+export function parseEmailRecipients(to?: string | string[]): string[] {
+  if (!to) return [];
+  const raw = Array.isArray(to) ? to : [to];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    for (const part of item.split(/[,;\r\n]+/)) {
+      const trimmed = part.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        result.push(trimmed);
+      }
+    }
+  }
+  return result;
 }
 
 export interface NotificationResult {
@@ -74,15 +93,16 @@ export function createNotifier(config: NotifierConfig): Notifier {
     const severity = msg.severity ?? 'info';
     const metadata = msg.metadata ?? {};
     const timestamp = new Date().toISOString();
-    const recipient = msg.to ?? config.emailTo;
+    const recipients = parseEmailRecipients(msg.to !== undefined ? msg.to : config.emailTo);
+    const effectiveWebhookUrl = (msg.webhookUrl !== undefined ? msg.webhookUrl : config.webhookUrl)?.trim() || '';
     const html = msg.html ?? textToSimpleHtml(msg.text);
     const delivered: string[] = [];
 
     // 1. Cloudflare Workers Email Service Binding (preferred on Workers, zero API keys)
-    if (config.cfEmailBinding && config.emailFrom && recipient) {
+    if (config.cfEmailBinding && config.emailFrom && recipients.length > 0) {
       try {
         await config.cfEmailBinding.send({
-          to: recipient,
+          to: recipients.length === 1 ? recipients[0]! : recipients,
           from: { email: config.emailFrom, name: fromName },
           subject: msg.subject,
           html,
@@ -100,7 +120,7 @@ export function createNotifier(config: NotifierConfig): Notifier {
       config.cfAccountId &&
       config.cfEmailApiToken &&
       config.emailFrom &&
-      recipient
+      recipients.length > 0
     ) {
       try {
         const res = await fetch(
@@ -113,7 +133,7 @@ export function createNotifier(config: NotifierConfig): Notifier {
             },
             body: JSON.stringify({
               from: { address: config.emailFrom, name: fromName },
-              to: [recipient],
+              to: recipients,
               subject: msg.subject,
               html,
               text: msg.text,
@@ -127,7 +147,7 @@ export function createNotifier(config: NotifierConfig): Notifier {
     }
 
     // 3. Optional Resend fallback
-    if (config.resendApiKey && config.emailFrom && recipient) {
+    if (config.resendApiKey && config.emailFrom && recipients.length > 0) {
       try {
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
@@ -137,7 +157,7 @@ export function createNotifier(config: NotifierConfig): Notifier {
           },
           body: JSON.stringify({
             from: `${fromName} <${config.emailFrom}>`,
-            to: recipient,
+            to: recipients.length === 1 ? recipients[0]! : recipients,
             subject: msg.subject,
             html,
             text: msg.text,
@@ -150,9 +170,9 @@ export function createNotifier(config: NotifierConfig): Notifier {
     }
 
     // 4. Optional Webhook (alerts / ops notifications)
-    if (config.webhookUrl && metadata.type !== 'auth.otp') {
+    if (effectiveWebhookUrl && metadata.type !== 'auth.otp') {
       try {
-        const res = await fetch(config.webhookUrl, {
+        const res = await fetch(effectiveWebhookUrl, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({

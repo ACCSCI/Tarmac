@@ -41,6 +41,7 @@ import {
   saveStoredAuth,
   TarmacApi,
   type AlertEventRecord,
+  type AlertSettingsResponse,
   type AuditLogRecord,
   type DeviceRecord,
   type OverviewResponse,
@@ -141,6 +142,10 @@ export function App() {
   const [tokens, setTokens] = useState<TokenMeta[]>([]);
   const [users, setUsers] = useState<UserAccountRecord[]>([]);
   const [alerts, setAlerts] = useState<AlertEventRecord[]>([]);
+  const [alertSettings, setAlertSettings] = useState<AlertSettingsResponse | null>(null);
+  const [alertEmailInput, setAlertEmailInput] = useState('');
+  const [alertWebhookInput, setAlertWebhookInput] = useState('');
+  const [savingAlertSettings, setSavingAlertSettings] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [newUser, setNewUser] = useState<{ email: string; role: UserRole }>({ email: '', role: 'admin' });
   const [loading, setLoading] = useState(false);
@@ -274,13 +279,14 @@ export function App() {
     if (!api) return;
     setLoading(true);
     try {
-      const [ov, devRes, svcRes, taskRes, secRes, alertRes, audRes, userRes] = await Promise.all([
+      const [ov, devRes, svcRes, taskRes, secRes, alertRes, alertCfgRes, audRes, userRes] = await Promise.all([
         api.overview(),
         api.listDevices(),
         api.listServices(),
         api.listTasks().catch(() => ({ tasks: [] })),
         api.listSecrets().catch(() => ({ secrets: [] })),
         api.listAlerts(50).catch(() => ({ alerts: [] })),
+        api.getAlertSettings().catch(() => null),
         api.listAudit(60).catch(() => ({ logs: [] })),
         api.listUsers().catch(() => ({ users: [] })),
       ]);
@@ -290,6 +296,11 @@ export function App() {
       setTasks(taskRes.tasks);
       setSecrets(secRes.secrets);
       setAlerts(alertRes.alerts);
+      if (alertCfgRes) {
+        setAlertSettings(alertCfgRes);
+        setAlertEmailInput(alertCfgRes.overrideEmailTo ?? alertCfgRes.envEmailTo ?? '');
+        setAlertWebhookInput(alertCfgRes.overrideWebhookUrl ?? alertCfgRes.envWebhookUrl ?? '');
+      }
       setAuditLogs(audRes.logs);
       setUsers(userRes.users);
       if (whoami?.scope.isFullAdmin || whoami?.scope.actions.includes('admin')) {
@@ -2765,7 +2776,7 @@ export function App() {
                       notify(
                         res.channels.length > 0
                           ? `Test alert sent via: ${res.channels.join(', ')}`
-                          : 'Test alert logged (configure email/webhook env to deliver)',
+                          : 'Test alert logged (configure email/webhook below to deliver)',
                       );
                       void refreshAll();
                     } catch (err) {
@@ -2777,6 +2788,134 @@ export function App() {
                   <Bell className="h-3.5 w-3.5" /> {t.alerts.testBtn}
                 </button>
               </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSavingAlertSettings(true);
+                  try {
+                    const updated = await api.updateAlertSettings({
+                      emailTo: alertEmailInput.trim() || null,
+                      webhookUrl: alertWebhookInput.trim() || null,
+                    });
+                    setAlertSettings(updated);
+                    setAlertEmailInput(updated.overrideEmailTo ?? updated.envEmailTo ?? '');
+                    setAlertWebhookInput(updated.overrideWebhookUrl ?? updated.envWebhookUrl ?? '');
+                    notify(locale === 'zh' ? '告警通知配置已保存' : 'Alert notification settings saved');
+                  } catch (err) {
+                    notify(err instanceof Error ? err.message : 'Failed to save alert settings');
+                  } finally {
+                    setSavingAlertSettings(false);
+                  }
+                }}
+                className="space-y-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-4 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
+                      <Mail className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      {locale === 'zh' ? '告警通知通道配置' : 'Alert Notification Channels'}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                      {locale === 'zh'
+                        ? '在线修改接收告警的邮箱（支持多个，英文逗号分隔）和 Webhook 地址，保存后立即对离线告警、任务失败与测试告警生效。'
+                        : 'Configure alert recipient emails (comma-separated for multiple) and optional Webhook URL directly here — takes effect immediately for offline/down/task alerts.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                    <span
+                      className={`rounded border px-2 py-0.5 ${
+                        alertSettings?.emailSenderConfigured
+                          ? 'border-[#10B981]/30 bg-[#10B981]/10 text-[var(--ok-text)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-apron)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {locale === 'zh'
+                        ? alertSettings?.emailSenderConfigured
+                          ? '发信服务已就绪'
+                          : '未配置发信通道'
+                        : alertSettings?.emailSenderConfigured
+                          ? 'Email Sender Ready'
+                          : 'No Email Sender'}
+                    </span>
+                    {alertSettings?.channels.map((ch) => (
+                      <span
+                        key={ch}
+                        className="rounded border border-[#F59E0B]/30 bg-[var(--accent-soft)] px-2 py-0.5 text-[var(--accent-text)]"
+                      >
+                        {ch}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {locale === 'zh' ? '接收告警邮箱（多个可用逗号分隔）' : 'Alert Recipient Email(s)'}
+                    </span>
+                    <input
+                      type="text"
+                      disabled={whoami.role === 'viewer'}
+                      value={alertEmailInput}
+                      onChange={(e) => setAlertEmailInput(e.target.value)}
+                      placeholder={alertSettings?.envEmailTo || 'ops@example.com, team@example.com'}
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)] disabled:opacity-60"
+                    />
+                    <span className="block text-[10px] text-[var(--ink-muted)]">
+                      {alertSettings?.envEmailTo
+                        ? locale === 'zh'
+                          ? `环境变量默认值：${alertSettings.envEmailTo}（清空后保存将回退默认值）`
+                          : `Env default: ${alertSettings.envEmailTo} (clear to revert)`
+                        : locale === 'zh'
+                          ? '例如：you@example.com'
+                          : 'Example: you@example.com'}
+                    </span>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {locale === 'zh' ? 'Webhook 通知地址（可选，POST JSON）' : 'Webhook URL (Optional, POST JSON)'}
+                    </span>
+                    <input
+                      type="url"
+                      disabled={whoami.role === 'viewer'}
+                      value={alertWebhookInput}
+                      onChange={(e) => setAlertWebhookInput(e.target.value)}
+                      placeholder={alertSettings?.envWebhookUrl || 'https://hooks.example.com/services/...'}
+                      className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)] disabled:opacity-60"
+                    />
+                    <span className="block text-[10px] text-[var(--ink-muted)]">
+                      {locale === 'zh'
+                        ? '支持飞书 / 钉钉 / Discord / Slack / 自定义 HTTP 接口'
+                        : 'Compatible with Slack, Discord, Feishu, or custom JSON webhook'}
+                    </span>
+                  </label>
+                </div>
+
+                {whoami.role !== 'viewer' ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-hairline)] pt-2.5">
+                    <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                      {locale === 'zh'
+                        ? `当前生效收件人：${alertSettings?.emailTo || '未设置'}${alertSettings?.webhookUrl ? ' · Webhook 已启用' : ''}`
+                        : `Active recipient(s): ${alertSettings?.emailTo || 'None'}${alertSettings?.webhookUrl ? ' · Webhook active' : ''}`}
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={savingAlertSettings}
+                      className="inline-flex items-center gap-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--accent)] disabled:opacity-50"
+                    >
+                      {savingAlertSettings
+                        ? locale === 'zh'
+                          ? '正在保存…'
+                          : 'Saving…'
+                        : locale === 'zh'
+                          ? '保存告警配置'
+                          : 'Save Alert Settings'}
+                    </button>
+                  </div>
+                ) : null}
+              </form>
               <div className="overflow-x-auto rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)]">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)] font-mono text-[11px] text-[var(--ink-secondary)]">

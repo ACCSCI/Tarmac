@@ -54,6 +54,7 @@ export default {
       runtime: 'cloudflare',
       notifier: buildNotifier(env),
       alertEmailTo: env.ALERT_EMAIL_TO,
+      alertWebhookUrl: env.ALERT_WEBHOOK_URL,
       authBaseUrl: env.BETTER_AUTH_URL ?? new URL(request.url).origin,
       allowedEmails: env.ALLOWED_EMAILS?.split(','),
     });
@@ -67,6 +68,7 @@ export default {
       db,
       notifier: buildNotifier(env),
       alertEmailTo: env.ALERT_EMAIL_TO,
+      alertWebhookUrl: env.ALERT_WEBHOOK_URL,
     });
   },
 };

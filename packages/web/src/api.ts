@@ -112,6 +112,18 @@ export interface AlertEventRecord {
   createdAt: string;
 }
 
+export interface AlertSettingsResponse {
+  emailTo: string;
+  webhookUrl: string;
+  overrideEmailTo: string | null;
+  overrideWebhookUrl: string | null;
+  envEmailTo: string | null;
+  envWebhookUrl: string | null;
+  emailSenderConfigured: boolean;
+  channels: string[];
+  updatedAt: string | null;
+}
+
 export interface TaskRecord {
   id: string;
   deviceId: string;
@@ -415,6 +427,17 @@ export class TarmacApi {
   sendTestAlert() {
     return this.req<{ ok: boolean; notified: boolean; channels: string[] }>('/api/v1/alerts/test', {
       method: 'POST',
+    });
+  }
+
+  getAlertSettings() {
+    return this.req<AlertSettingsResponse>('/api/v1/alerts/settings');
+  }
+
+  updateAlertSettings(body: { emailTo?: string | null; webhookUrl?: string | null }) {
+    return this.req<AlertSettingsResponse>('/api/v1/alerts/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
     });
   }
 
