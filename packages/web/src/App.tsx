@@ -238,6 +238,13 @@ export function App() {
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2800);
   };
 
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const activeDetailKey = activeDetail ? `${activeDetail.kind}:${activeDetail.id}` : '';
+
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+  }, [tab, activeDetailKey]);
+
   const navigateTab = useCallback((nextTab: NavTab) => {
     setDetailStack([]);
     setTab(nextTab);
@@ -666,7 +673,7 @@ export function App() {
     </div>
   ) : null;
 
-  const wrapWinFrame = (content: React.ReactNode) => {
+  const wrapWinFrame = (content: React.ReactNode, lockScroll = false) => {
     if (!showWinTitlebar) return content;
     const isZh = locale === 'zh';
     const modeTag =
@@ -738,7 +745,7 @@ export function App() {
             </button>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-auto">{content}</div>
+        <div className={lockScroll ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-auto'}>{content}</div>
       </div>
     );
   };
@@ -1325,11 +1332,11 @@ export function App() {
   };
 
   return wrapWinFrame(
-    <div className={`flex ${showWinTitlebar ? 'min-h-full' : 'min-h-screen'} bg-[var(--bg-apron)] text-[var(--ink-primary)]`}>
+    <div className="flex h-full overflow-hidden bg-[var(--bg-apron)] text-[var(--ink-primary)]">
       {/* Left Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+      <aside className="flex h-full w-56 shrink-0 flex-col overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
         {!showWinTitlebar ? (
-          <div className="flex items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
+          <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
             <div className="flex h-7 w-7 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-xs font-bold text-[var(--accent)]">
               TM
             </div>
@@ -1340,7 +1347,7 @@ export function App() {
           </div>
         ) : null}
 
-        <nav className="flex-1 space-y-0.5 p-2.5">
+        <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2.5">
           {navItems.map((item) => {
             const active = !activeDetail && tab === item.id;
             return (
@@ -1368,7 +1375,7 @@ export function App() {
           })}
         </nav>
 
-        <div className="border-t border-[var(--border-hairline)] p-3 text-xs">
+        <div className="shrink-0 border-t border-[var(--border-hairline)] p-3 text-xs">
           {isLocalMode ? (
             <>
               <div className="mb-2 flex items-center justify-between gap-2">
@@ -1421,9 +1428,9 @@ export function App() {
       </aside>
 
       {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* Signature Fleet Telemetry Strip */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/95 px-6 py-3">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/95 px-6 py-3">
           <div className="flex flex-wrap items-center gap-5 font-mono text-xs">
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-[#10B981]" />
@@ -1539,7 +1546,7 @@ export function App() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-6">
+        <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto p-6">
           {activeDetail?.kind === 'device' ? (() => {
             const targetDevice = devices.find((d) => d.id === activeDetail.id || d.name === activeDetail.id);
             if (!targetDevice) {
@@ -2975,6 +2982,7 @@ export function App() {
           {toast}
         </div>
       ) : null}
-    </div>
+    </div>,
+    true,
   );
 }
