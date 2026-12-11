@@ -52,6 +52,7 @@
   body,
   #root {
     height: 100%;
+    overscroll-behavior: none;
   }
 
   body {
@@ -94,4 +95,12 @@
 
 .tarmac-marquee-active {
   animation: tarmac-marquee var(--marquee-duration, 4s) ease-in-out infinite;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }

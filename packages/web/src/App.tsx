@@ -18,8 +18,10 @@ import {
   Lock,
   LogOut,
   Mail,
+  Menu,
   Minus,
   Moon,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Server,
@@ -61,6 +63,11 @@ import { SpotlightTour } from './components/SpotlightTour.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { DeviceDetailView } from './components/DeviceDetailView.tsx';
 import { ServiceDetailView } from './components/ServiceDetailView.tsx';
+import {
+  detectPwaPlatform,
+  PwaInstallBanner,
+  PwaInstallModal,
+} from './components/PwaInstallBanner.tsx';
 import { createTarmacAuthClient } from './authClient.ts';
 import { getCopy, getInitialLocale, saveLocale, type Locale } from './i18n.ts';
 import {
@@ -162,6 +169,18 @@ export function App() {
     (window.navigator as unknown as { standalone?: boolean }).standalone === true,
   );
   const [showInstallHelp, setShowInstallHelp] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const pwaPlatform = useMemo(() => detectPwaPlatform(), []);
+  const [pwaBannerDismissed, setPwaBannerDismissed] = useState<boolean>(() => {
+    const raw = localStorage.getItem('tarmac_pwa_banner_dismissed_at');
+    const ts = raw ? Number(raw) : 0;
+    return Number.isFinite(ts) && ts > 0 && Date.now() - ts < 7 * 86_400_000;
+  });
+
+  const dismissPwaBanner = useCallback(() => {
+    localStorage.setItem('tarmac_pwa_banner_dismissed_at', String(Date.now()));
+    setPwaBannerDismissed(true);
+  }, []);
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -251,11 +270,13 @@ export function App() {
   }, [tab, activeDetailKey]);
 
   const navigateTab = useCallback((nextTab: NavTab) => {
+    setMobileNavOpen(false);
     setDetailStack([]);
     setTab(nextTab);
   }, []);
 
   const openDeviceDetail = useCallback((deviceId: string) => {
+    setMobileNavOpen(false);
     setDetailStack((prev) => {
       const top = prev[prev.length - 1];
       if (top?.kind === 'device' && top.id === deviceId) return prev;
@@ -264,6 +285,7 @@ export function App() {
   }, []);
 
   const openServiceDetail = useCallback((serviceId: string) => {
+    setMobileNavOpen(false);
     setDetailStack((prev) => {
       const top = prev[prev.length - 1];
       if (top?.kind === 'service' && top.id === serviceId) return prev;
@@ -646,42 +668,13 @@ export function App() {
   }, [whoami, refreshAll]);
 
   const installHelpModal = showInstallHelp ? (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
-      <div className="w-full max-w-md rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] p-5 shadow-2xl text-xs">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <Download className="h-4 w-4 text-[var(--accent)]" />
-            {locale === 'zh' ? '安装 Tarmac 为独立应用（PWA）' : 'Install Tarmac as a Standalone App'}
-          </div>
-          <button onClick={() => setShowInstallHelp(false)} className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="space-y-2.5 text-[var(--ink-secondary)] leading-relaxed">
-          {locale === 'zh' ? (
-            <>
-              <p>• <strong>Edge / Chrome 桌面端</strong>：点击浏览器地址栏最右侧的「安装 Tarmac」图标，或在菜单选择「应用 → 将此站点安装为应用」。</p>
-              <p>• <strong>iOS Safari</strong>：点击底部「分享」按钮 → 选择「添加到主屏幕」。</p>
-              <p>• <strong>Android Chrome</strong>：点击右上角菜单 → 选择「安装应用 / 添加到主屏幕」。</p>
-            </>
-          ) : (
-            <>
-              <p>• <strong>Edge / Chrome Desktop</strong>: Click the Install icon on the right side of the address bar, or open menu → Apps → Install this site as an app.</p>
-              <p>• <strong>iOS Safari</strong>: Tap Share → Add to Home Screen.</p>
-              <p>• <strong>Android Chrome</strong>: Tap menu → Install app / Add to Home screen.</p>
-            </>
-          )}
-        </div>
-        <div className="mt-4 flex justify-end">
-          <button
-            onClick={() => setShowInstallHelp(false)}
-            className="rounded bg-[var(--accent)] px-4 py-1.5 font-semibold text-[var(--accent-ink)]"
-          >
-            {locale === 'zh' ? '知道了' : 'Got it'}
-          </button>
-        </div>
-      </div>
-    </div>
+    <PwaInstallModal
+      locale={locale}
+      platformInfo={pwaPlatform}
+      hasNativePrompt={Boolean(installPrompt)}
+      onNativeInstall={() => void handleInstallClick()}
+      onClose={() => setShowInstallHelp(false)}
+    />
   ) : null;
 
   const wrapWinFrame = (content: React.ReactNode, lockScroll = false) => {
@@ -913,8 +906,8 @@ export function App() {
   if (!whoami) {
     const needsSetup = setupInitialized === false;
     return wrapWinFrame(
-      <div className="apron-grid relative flex min-h-full items-center justify-center p-6">
-        <div className={`fixed ${showWinTitlebar ? 'top-12' : 'top-4'} right-4 flex items-center gap-2`}>
+      <div className="apron-grid relative flex min-h-full flex-col items-center justify-center px-4 pt-16 pb-8 sm:p-6">
+        <div className={`fixed ${showWinTitlebar ? 'top-12' : 'top-3 sm:top-4'} right-3 sm:right-4 z-20 flex items-center gap-2`}>
           {desktop ? (
             <div className="inline-flex items-center rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-0.5 text-[11px] shadow-sm">
               <button
@@ -1212,6 +1205,16 @@ export function App() {
               </button>
             </form>
           )}
+          {!desktop && !isStandalone && !pwaBannerDismissed && (pwaPlatform.isMobile || Boolean(installPrompt)) ? (
+            <PwaInstallBanner
+              locale={locale}
+              platformInfo={pwaPlatform}
+              hasNativePrompt={Boolean(installPrompt)}
+              onInstallClick={() => void handleInstallClick()}
+              onDismiss={dismissPwaBanner}
+              className="mt-4 rounded-lg"
+            />
+          ) : null}
         </div>
         {installHelpModal}
       </div>
@@ -1342,10 +1345,20 @@ export function App() {
     }
   };
 
+  const showMobilePwaBanner =
+    !desktop && !isStandalone && !pwaBannerDismissed && (pwaPlatform.isMobile || Boolean(installPrompt));
+  const activeNavItem = navItems.find((item) => item.id === tab);
+  const mobileTitle =
+    activeDetail?.kind === 'device'
+      ? devices.find((d) => d.id === activeDetail.id || d.name === activeDetail.id)?.name ?? activeDetail.id
+      : activeDetail?.kind === 'service'
+        ? services.find((s) => s.id === activeDetail.id || s.name === activeDetail.id)?.name ?? activeDetail.id
+        : activeNavItem?.label ?? 'Tarmac';
+
   return wrapWinFrame(
     <div className="flex h-full overflow-hidden bg-[var(--bg-apron)] text-[var(--ink-primary)]">
-      {/* Left Sidebar */}
-      <aside className="flex h-full w-56 shrink-0 flex-col overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)]">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden h-full w-56 shrink-0 flex-col overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] md:flex">
         {!showWinTitlebar ? (
           <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-hairline)] px-4 py-3.5">
             <div className="flex h-7 w-7 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-xs font-bold text-[var(--accent)]">
@@ -1438,10 +1451,202 @@ export function App() {
         </div>
       </aside>
 
+      {/* Mobile Slide-Over Navigation Drawer */}
+      {mobileNavOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex bg-black/60 backdrop-blur-[1px] md:hidden"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileNavOpen(false);
+          }}
+        >
+          <aside
+            data-testid="mobile-nav-drawer"
+            className="safe-top safe-bottom flex h-full w-72 max-w-[85vw] flex-col overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-sidebar)] shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-hairline)] px-4 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-7 w-7 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-xs font-bold text-[var(--accent)]">
+                  TM
+                </div>
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold tracking-tight">TARMAC</div>
+                  <div className="font-mono text-[10px] text-[var(--ink-muted)]">APRON v0.2</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={locale === 'zh' ? '关闭菜单' : 'Close menu'}
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-2.5">
+              {navItems.map((item) => {
+                const active = !activeDetail && tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => navigateTab(item.id)}
+                    className={`flex w-full items-center justify-between rounded px-3 py-2.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                        : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <span className={active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}>{item.icon}</span>
+                      {item.label}
+                    </span>
+                    {item.badge !== undefined ? (
+                      <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+
+              <div className="mt-3 space-y-1.5 border-t border-[var(--border-hairline)] pt-3">
+                {!desktop && !isStandalone ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      void handleInstallClick();
+                    }}
+                    className="flex w-full items-center gap-2 rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-3 py-2 text-xs font-medium text-[var(--accent-text)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {locale === 'zh' ? '安装为手机 / 桌面应用 (PWA)' : 'Install App (PWA)'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    setShowIssueToken(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-[var(--accent-ink)]"
+                >
+                  <Terminal className="h-3.5 w-3.5" />
+                  {t.strip.authorizeAi}
+                </button>
+                <div className="grid grid-cols-3 gap-1.5 pt-1 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      setShowOnboarding(true);
+                    }}
+                    className="flex items-center justify-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] py-2 text-[var(--ink-secondary)]"
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    {locale === 'zh' ? '指引' : 'Guide'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleLocale}
+                    className="flex items-center justify-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] py-2 text-[var(--ink-secondary)]"
+                  >
+                    <Globe className="h-3.5 w-3.5" />
+                    {locale === 'zh' ? 'EN' : '中文'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    className="flex items-center justify-center gap-1 rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] py-2 text-[var(--ink-secondary)]"
+                  >
+                    {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                    {theme === 'dark' ? t.light : t.dark}
+                  </button>
+                </div>
+              </div>
+            </nav>
+
+            <div className="shrink-0 border-t border-[var(--border-hairline)] p-3 text-xs">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[11px] text-[var(--ink-secondary)]">{whoami.name}</span>
+                <span className="shrink-0 rounded border border-[#F59E0B]/30 bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--accent-text)]">
+                  {whoami.role === 'super_admin' ? 'SUPER' : whoami.role === 'viewer' ? 'VIEWER' : 'ADMIN'}
+                </span>
+              </div>
+              <button
+                onClick={async () => {
+                  setMobileNavOpen(false);
+                  await authClient.signOut().catch(() => {});
+                  clearStoredAuth();
+                  clearCloudToken();
+                  setWhoami(null);
+                  setToken('');
+                  setOtpSentTo(null);
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-[var(--border-hairline)] py-1.5 text-[11px] text-[var(--ink-secondary)]"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {t.signOut}
+              </button>
+            </div>
+          </aside>
+        </div>
+      ) : null}
+
       {/* Main Content */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Signature Fleet Telemetry Strip */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/95 px-6 py-3">
+        {/* Mobile Top Bar */}
+        <header className="safe-top flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/95 px-3 py-2.5 md:hidden">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              data-testid="mobile-menu-btn"
+              aria-label={locale === 'zh' ? '打开导航菜单' : 'Open navigation'}
+              onClick={() => setMobileNavOpen(true)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] text-[var(--ink-primary)]"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-[var(--ink-primary)]">{mobileTitle}</span>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                {overview?.counts.devicesOnline ?? 0}
+              </span>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {!desktop && !isStandalone ? (
+              <button
+                type="button"
+                onClick={() => void handleInstallClick()}
+                className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-2 py-1.5 text-[11px] font-semibold text-[var(--accent-text)]"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{locale === 'zh' ? '安装' : 'App'}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label={t.strip.refresh}
+              onClick={() => void refreshAll()}
+              className="flex h-8 w-8 items-center justify-center rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] text-[var(--ink-secondary)]"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              aria-label={t.strip.addDevice}
+              onClick={() => setShowAddDevice(true)}
+              className="flex h-8 w-8 items-center justify-center rounded bg-[var(--accent)] text-[var(--accent-ink)]"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Desktop Signature Fleet Telemetry Strip */}
+        <header className="hidden shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/95 px-6 py-3 md:flex">
           <div className="flex flex-wrap items-center gap-5 font-mono text-xs">
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-[#10B981]" />
@@ -1557,7 +1762,18 @@ export function App() {
           </div>
         </header>
 
-        <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto p-6">
+        {showMobilePwaBanner ? (
+          <PwaInstallBanner
+            locale={locale}
+            platformInfo={pwaPlatform}
+            hasNativePrompt={Boolean(installPrompt)}
+            onInstallClick={() => void handleInstallClick()}
+            onDismiss={dismissPwaBanner}
+            className="mx-3 mt-2.5 shrink-0 rounded-lg md:hidden"
+          />
+        ) : null}
+
+        <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5 md:p-6">
           {activeDetail?.kind === 'device' ? (() => {
             const targetDevice = devices.find((d) => d.id === activeDetail.id || d.name === activeDetail.id);
             if (!targetDevice) {
@@ -1679,7 +1895,7 @@ export function App() {
                   </div>
                 </div>
               ) : null}
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
                 {[
                   { label: t.cards.devices, value: overview?.counts.devicesTotal ?? 0, sub: `${overview?.counts.devicesOnline ?? 0} ${t.cards.onlineNow}`, nav: 'devices' as NavTab },
                   { label: t.cards.services, value: overview?.counts.servicesTotal ?? 0, sub: `${overview?.counts.servicesUnhealthy ?? 0} ${t.cards.unhealthy}`, nav: 'services' as NavTab },
@@ -3068,10 +3284,55 @@ export function App() {
               onOpenOnboarding={() => setShowOnboarding(true)}
               onChangeCloudUrl={setCloudUrlInput}
               onSwitchMode={(mode, url) => void activateMode(mode, url)}
+              canInstallPwa={!desktop && !isStandalone}
+              onInstallPwa={() => void handleInstallClick()}
               onNotify={notify}
             />
           ) : null}
         </main>
+
+        {/* Mobile Fixed Bottom Navigation Bar */}
+        <nav
+          data-testid="mobile-bottom-nav"
+          className="safe-bottom grid shrink-0 grid-cols-5 border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)]/95 px-1 pt-1 pb-1 md:hidden"
+        >
+          {(
+            [
+              { id: 'overview', label: t.nav.overview, icon: Activity },
+              { id: 'devices', label: t.nav.devices, icon: Server },
+              { id: 'services', label: t.nav.services, icon: Box },
+              { id: 'vault', label: t.nav.vault, icon: Lock },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = !activeDetail && tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-0.5 rounded py-1.5 text-[10px] font-medium transition-colors ${
+                  active ? 'text-[var(--accent)]' : 'text-[var(--ink-secondary)]'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded py-1.5 text-[10px] font-medium transition-colors ${
+              mobileNavOpen || !['overview', 'devices', 'services', 'vault'].includes(tab)
+                ? 'text-[var(--accent)]'
+                : 'text-[var(--ink-secondary)]'
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+            <span>{locale === 'zh' ? '更多' : 'More'}</span>
+          </button>
+        </nav>
       </div>
 
       {showIssueToken ? (

@@ -10,6 +10,7 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  Smartphone,
   Sun,
 } from 'lucide-react';
 import type { Locale } from '../i18n.ts';
@@ -66,6 +67,8 @@ interface SettingsViewProps {
   onOpenOnboarding: () => void;
   onChangeCloudUrl: (url: string) => void;
   onSwitchMode: (mode: AppMode, explicitCloudUrl?: string) => void;
+  canInstallPwa?: boolean;
+  onInstallPwa?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -87,6 +90,8 @@ export function SettingsView({
   onOpenOnboarding,
   onChangeCloudUrl,
   onSwitchMode,
+  canInstallPwa = false,
+  onInstallPwa,
   onNotify,
 }: SettingsViewProps) {
   const isZh = locale === 'zh';
@@ -201,7 +206,7 @@ export function SettingsView({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 py-3 last:pb-0">
             <div>
               <div className="font-medium text-[var(--ink-primary)]">{isZh ? '新手使用指引' : 'Quick-Start Guide'}</div>
               <div className="text-[11px] text-[var(--ink-secondary)]">
@@ -217,6 +222,29 @@ export function SettingsView({
               {isZh ? '打开指引' : 'Open Guide'}
             </button>
           </div>
+
+          {!isDesktop && canInstallPwa && onInstallPwa ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3 last:pb-0">
+              <div>
+                <div className="font-medium text-[var(--ink-primary)]">
+                  {isZh ? '安装为手机 / 桌面独立应用 (PWA)' : 'Install as Standalone App (PWA)'}
+                </div>
+                <div className="text-[11px] text-[var(--ink-secondary)]">
+                  {isZh
+                    ? '添加到手机主屏幕或桌面，享受全屏固定导航与快捷启动'
+                    : 'Add to your home screen or desktop for full-screen launch'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onInstallPwa}
+                className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                {isZh ? '安装应用 / 查看教程' : 'Install App'}
+              </button>
+            </div>
+          ) : null}
         </div>
       </section>
 
