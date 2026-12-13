@@ -289,6 +289,19 @@ export function computeDeviceStatus(
   return device.sleep_policy === 'allow_sleep' ? 'sleeping' : 'offline';
 }
 
+function formatDowntime(ms: number): string {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
 function mapDevice(row: DeviceRow, nowMs = Date.now()) {
   return {
     id: row.id,
@@ -1610,7 +1623,9 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     }
 
     const input = parseInput(DeviceHeartbeatRequestSchema, await readJson(c));
-    const timestamp = nowIso();
+    const nowMs = Date.now();
+    const previousStatus = computeDeviceStatus(device, nowMs);
+    const timestamp = new Date(nowMs).toISOString();
     const sets: string[] = ['last_seen_at = ?', 'updated_at = ?'];
     const values: Array<string | number | null> = [timestamp, timestamp];
 
@@ -1649,6 +1664,51 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
 
     values.push(device.id);
     await db.run(`UPDATE devices SET ${sets.join(', ')} WHERE id = ?`, values);
+
+    // Zero extra queries on normal online heartbeats; only check recovery if previously non-online with alerts enabled.
+    if (device.offline_alert === 1 && previousStatus !== 'online') {
+      try {
+        const lastStatusAlert = await db.queryOne<{ type: string; created_at: string }>(
+          `SELECT type, created_at FROM alert_events
+            WHERE device_id = ? AND type IN ('device_offline', 'device_recovered')
+            ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          [device.id],
+        );
+        if (lastStatusAlert?.type === 'device_offline') {
+          const prevSeenMs = Date.parse(device.last_seen_at ?? device.created_at);
+          const downtimeSuffix = Number.isFinite(prevSeenMs)
+            ? ` (was ${previousStatus} for ${formatDowntime(nowMs - prevSeenMs)})`
+            : '';
+          const recoveryMessage = `Device ${device.name} (${device.id}) is back online${downtimeSuffix}.`;
+          const notifyRes = await notify({
+            subject: `[Tarmac] Device ${device.name} is back online`,
+            text: recoveryMessage,
+            severity: 'info',
+            metadata: {
+              deviceId: device.id,
+              type: 'device_recovered',
+              previousStatus,
+            },
+          });
+          await db.run(
+            `INSERT INTO alert_events
+              (id, device_id, service_id, type, message, notified, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              generateId('alr'),
+              device.id,
+              null,
+              'device_recovered',
+              recoveryMessage,
+              notifyRes.notified ? 1 : 0,
+              timestamp,
+            ],
+          );
+        }
+      } catch {
+        // Notification failures must never break heartbeat ingestion.
+      }
+    }
 
     if (input.services) {
       for (const reported of input.services) {

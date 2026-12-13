@@ -473,6 +473,64 @@ describe('@tarmac/core control plane', () => {
     expect(sent).toHaveLength(1);
   });
 
+  test('heartbeat sends device_recovered notification once when an alerted offline device comes back online', async () => {
+    const stale = new Date(Date.now() - 3_600_000).toISOString();
+    await db.run(
+      'UPDATE devices SET sleep_policy = ?, offline_alert = 1, offline_grace_seconds = 180, last_seen_at = ? WHERE id = ?',
+      ['always_on', stale, deviceId],
+    );
+    await db.run("DELETE FROM alert_events WHERE device_id = ? AND type IN ('device_offline', 'device_recovered')", [
+      deviceId,
+    ]);
+
+    const offlineRes = await checkOfflineAlerts({
+      db,
+      alertEmailTo: 'ops@tarmac.test',
+      sendEmail: async () => {},
+      now: Date.now(),
+    });
+    expect(offlineRes.alerted).toBe(1);
+
+    const before = notificationMessages.length;
+    const hb1 = await api(`/api/v1/devices/${deviceId}/heartbeat`, {
+      method: 'POST',
+      token: agentToken,
+      body: {},
+    });
+    expect(hb1.status).toBe(200);
+    expect(notificationMessages.length).toBe(before + 1);
+    expect(notificationMessages[before]?.subject).toContain('is back online');
+    expect(notificationMessages[before]?.metadata?.type).toBe('device_recovered');
+
+    const alertsRes = await api(`/api/v1/alerts?deviceId=${deviceId}&limit=10`, { token: adminToken });
+    const alertsBody = (await alertsRes.json()) as {
+      alerts: Array<{ type: string; notified: boolean; message: string }>;
+    };
+    const recAlert = alertsBody.alerts.find((a) => a.type === 'device_recovered');
+    expect(recAlert).toBeDefined();
+    expect(recAlert?.notified).toBe(true);
+    expect(recAlert?.message).toContain('is back online');
+
+    // Subsequent immediate heartbeat does not duplicate recovery notification
+    const hb2 = await api(`/api/v1/devices/${deviceId}/heartbeat`, {
+      method: 'POST',
+      token: agentToken,
+      body: {},
+    });
+    expect(hb2.status).toBe(200);
+    expect(notificationMessages.length).toBe(before + 1);
+
+    // Stale without a prior device_offline alert does NOT emit a spurious recovery notification
+    await db.run('UPDATE devices SET last_seen_at = ? WHERE id = ?', [stale, deviceId]);
+    const hb3 = await api(`/api/v1/devices/${deviceId}/heartbeat`, {
+      method: 'POST',
+      token: agentToken,
+      body: {},
+    });
+    expect(hb3.status).toBe(200);
+    expect(notificationMessages.length).toBe(before + 1);
+  });
+
   test('tokens can be revoked', async () => {
     const listRes = await api('/api/v1/tokens', { token: adminToken });
     const list = (await listRes.json()) as { tokens: Array<{ id: string; name: string }> };
