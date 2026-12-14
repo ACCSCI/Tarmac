@@ -214,10 +214,13 @@ export function DeviceDetailView({
     }
   };
 
-  const handleTriggerUpgrade = async () => {
+  const handleTriggerUpgrade = async (targetVersionOverride?: string) => {
     setUpgrading(true);
     try {
-      const res = await api.upgradeDevice(device.id);
+      const res = await api.upgradeDevice(
+        device.id,
+        targetVersionOverride ? { targetVersion: targetVersionOverride } : undefined,
+      );
       onNotify(
         res.mode === 'heartbeat_queued'
           ? zh
@@ -332,6 +335,16 @@ export function DeviceDetailView({
               >
                 <ArrowUpCircle className="h-3.5 w-3.5" />
                 {upgrading ? (zh ? '下发中…' : 'Queueing…') : zh ? '升级 Agent' : 'Upgrade Agent'}
+              </button>
+            ) : !device.updateAvailable && device.supportsSelfUpdate && !isUpgradingState ? (
+              <button
+                type="button"
+                disabled={upgrading}
+                onClick={() => void handleTriggerUpgrade('latest')}
+                className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                {upgrading ? (zh ? '下发中…' : 'Queueing…') : zh ? '拉取最新 Agent' : 'Pull Latest Agent'}
               </button>
             ) : null}
             <button

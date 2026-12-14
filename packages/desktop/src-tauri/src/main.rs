@@ -23,10 +23,14 @@ const EMBEDDED_SKILL_MD: &str = include_str!("../../../../docs-site/skill/SKILL.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct CliSkillStatus {
+    gui_version: String,
     cli_installed: bool,
     cli_path: Option<String>,
+    cli_version: Option<String>,
+    cli_outdated: bool,
     cli_in_path: bool,
     skill_installed: bool,
+    skill_outdated: bool,
     skill_path: String,
     claude_skill_installed: bool,
     claude_skill_path: String,
@@ -413,7 +417,57 @@ fn find_cli_in_path() -> Option<PathBuf> {
     None
 }
 
+fn parse_semver_triple(raw: &str) -> Option<(u64, u64, u64)> {
+    let token = raw
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-')
+        .find(|part| part.trim_start_matches('v').contains('.'))?;
+    let clean = token.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split(['-', '+']).next().unwrap_or(clean);
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+fn compare_semver(a: &str, b: &str) -> i32 {
+    match (parse_semver_triple(a), parse_semver_triple(b)) {
+        (Some(pa), Some(pb)) => {
+            if pa < pb {
+                -1
+            } else if pa > pb {
+                1
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn detect_cli_version(path: &Path) -> Option<String> {
+    let mut cmd = Command::new(path);
+    cmd.arg("--version").stdin(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (maj, min, pat) = parse_semver_triple(&text)?;
+    Some(format!("{maj}.{min}.{pat}"))
+}
+
+fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n")
+}
+
 fn compute_cli_skill_status() -> CliSkillStatus {
+    let gui_version = env!("CARGO_PKG_VERSION").to_string();
     let home = user_home_dir().ok();
     let in_path_bin = find_cli_in_path();
 
@@ -435,6 +489,12 @@ fn compute_cli_skill_status() -> CliSkillStatus {
         .clone()
         .or_else(|| fallback_candidates.into_iter().find(|p| p.is_file()));
 
+    let cli_version = resolved_cli.as_deref().and_then(detect_cli_version);
+    let cli_outdated = match cli_version.as_deref() {
+        Some(ver) => compare_semver(ver, &gui_version) < 0,
+        None => resolved_cli.is_some(),
+    };
+
     let (agents_skill_file, claude_skill_file) = match &home {
         Some(h) => (
             h.join(".agents").join("skills").join("tarmac").join("SKILL.md"),
@@ -446,14 +506,58 @@ fn compute_cli_skill_status() -> CliSkillStatus {
         ),
     };
 
+    let skill_installed = agents_skill_file.is_file();
+    let claude_skill_installed = claude_skill_file.is_file();
+    let embedded_norm = normalize_newlines(EMBEDDED_SKILL_MD);
+    let agents_differs = skill_installed
+        && std::fs::read_to_string(&agents_skill_file)
+            .map(|c| normalize_newlines(&c) != embedded_norm)
+            .unwrap_or(true);
+    let claude_differs = claude_skill_installed
+        && std::fs::read_to_string(&claude_skill_file)
+            .map(|c| normalize_newlines(&c) != embedded_norm)
+            .unwrap_or(true);
+    let skill_outdated = agents_differs || claude_differs;
+
     CliSkillStatus {
+        gui_version,
         cli_installed: resolved_cli.is_some(),
         cli_path: resolved_cli.map(|p| p.to_string_lossy().to_string()),
+        cli_version,
+        cli_outdated,
         cli_in_path: in_path_bin.is_some(),
-        skill_installed: agents_skill_file.is_file(),
+        skill_installed,
+        skill_outdated,
         skill_path: agents_skill_file.to_string_lossy().to_string(),
-        claude_skill_installed: claude_skill_file.is_file(),
+        claude_skill_installed,
         claude_skill_path: claude_skill_file.to_string_lossy().to_string(),
+    }
+}
+
+fn sync_installed_skill_if_outdated() {
+    let Ok(home) = user_home_dir() else {
+        return;
+    };
+    let agents_skill = home.join(".agents").join("skills").join("tarmac").join("SKILL.md");
+    if !agents_skill.is_file() {
+        return;
+    }
+    let embedded_norm = normalize_newlines(EMBEDDED_SKILL_MD);
+    let agents_needs = std::fs::read_to_string(&agents_skill)
+        .map(|c| normalize_newlines(&c) != embedded_norm)
+        .unwrap_or(true);
+    if agents_needs {
+        let _ = std::fs::write(&agents_skill, EMBEDDED_SKILL_MD);
+    }
+    let claude_dir = home.join(".claude").join("skills").join("tarmac");
+    if claude_dir.exists() {
+        let claude_skill = claude_dir.join("SKILL.md");
+        let claude_needs = std::fs::read_to_string(&claude_skill)
+            .map(|c| normalize_newlines(&c) != embedded_norm)
+            .unwrap_or(true);
+        if claude_needs {
+            let _ = std::fs::write(&claude_skill, EMBEDDED_SKILL_MD);
+        }
     }
 }
 
@@ -1314,6 +1418,10 @@ fn main() {
             }
 
             show_main_window(app.handle());
+
+            std::thread::spawn(|| {
+                sync_installed_skill_if_outdated();
+            });
 
             Ok(())
         })

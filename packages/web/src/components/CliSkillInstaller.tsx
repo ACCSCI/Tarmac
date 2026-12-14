@@ -168,6 +168,7 @@ export function CliSkillInstaller({
   };
 
   const bothReady = Boolean(status?.cliInstalled && status?.skillInstalled && status?.claudeSkillInstalled);
+  const needsUpdate = Boolean(status?.cliOutdated || status?.skillOutdated);
 
   return (
     <div className="space-y-3.5 text-xs">
@@ -196,17 +197,21 @@ export function CliSkillInstaller({
                 className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
               >
                 <Sparkles className="h-3 w-3" />
-                {busyAction === 'all'
+                  {busyAction === 'all'
                   ? isZh
                     ? '安装中…'
                     : 'Installing…'
-                  : bothReady
+                  : needsUpdate
                     ? isZh
-                      ? '一键更新全部 (CLI + Skill + 本机配置)'
-                      : 'Update All (CLI + Skill + Config)'
-                    : isZh
-                      ? '一键全部配置 (CLI + Skill + 本机配置)'
-                      : 'One-Click Setup (CLI + Skill + Config)'}
+                      ? '一键升级全部 (CLI + Skill)'
+                      : 'Upgrade All (CLI + Skill)'
+                    : bothReady
+                      ? isZh
+                        ? '一键更新全部 (CLI + Skill + 本机配置)'
+                        : 'Update All (CLI + Skill + Config)'
+                      : isZh
+                        ? '一键全部配置 (CLI + Skill + 本机配置)'
+                        : 'One-Click Setup (CLI + Skill + Config)'}
               </button>
             </div>
           </div>
@@ -227,13 +232,19 @@ export function CliSkillInstaller({
                   {status?.cliInstalled ? (
                     <span className="inline-flex items-center gap-1 rounded bg-[#10B981]/15 px-1.5 py-0.5 font-mono text-[10px] text-[var(--ok-text)]">
                       <CheckCircle2 className="h-2.5 w-2.5" />
-                      {status.cliInPath ? (isZh ? '已安装 · PATH 就绪' : 'Installed · PATH') : isZh ? '已安装' : 'Installed'}
+                      {status.cliVersion ? `v${status.cliVersion}` : isZh ? '已安装' : 'Installed'}
+                      {status.cliInPath ? ' · PATH' : ''}
                     </span>
                   ) : (
                     <span className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
                       {isZh ? '未安装' : 'Not Installed'}
                     </span>
                   )}
+                  {status?.cliOutdated && status?.guiVersion ? (
+                    <span className="rounded border border-[#F59E0B]/45 bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-text)]">
+                      {status.cliVersion ? `v${status.cliVersion} → v${status.guiVersion}` : `→ v${status.guiVersion}`}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="truncate font-mono text-[10.5px] text-[var(--ink-muted)]" title={status?.cliPath ?? ''}>
                   {status?.cliPath ?? (targetOs === 'win' ? '%USERPROFILE%\\.local\\bin\\tarmac.exe' : '~/.local/bin/tarmac')}
@@ -243,7 +254,11 @@ export function CliSkillInstaller({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleInstallCli()}
-                className="shrink-0 inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[#F59E0B] disabled:opacity-50"
+                className={`shrink-0 inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-50 ${
+                  status?.cliOutdated
+                    ? 'bg-[var(--accent)] font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]'
+                    : 'border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--ink-primary)] hover:border-[#F59E0B]'
+                }`}
               >
                 <Download className="h-3 w-3" />
                 {busyAction === 'cli'
@@ -282,6 +297,11 @@ export function CliSkillInstaller({
                       {isZh ? '未安装' : 'Not Installed'}
                     </span>
                   )}
+                  {status?.skillOutdated && status?.guiVersion ? (
+                    <span className="rounded border border-[#F59E0B]/45 bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-text)]">
+                      {isZh ? `可更新到 v${status.guiVersion}` : `Update → v${status.guiVersion}`}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="truncate font-mono text-[10.5px] text-[var(--ink-muted)]" title={status?.skillPath ?? ''}>
                   ~/.agents/skills/tarmac + ~/.claude/skills/tarmac
@@ -291,7 +311,11 @@ export function CliSkillInstaller({
                 type="button"
                 disabled={busyAction !== null}
                 onClick={() => void handleInstallSkill()}
-                className="shrink-0 inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--ink-primary)] hover:border-[#F59E0B] disabled:opacity-50"
+                className={`shrink-0 inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-50 ${
+                  status?.skillOutdated
+                    ? 'bg-[var(--accent)] font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]'
+                    : 'border border-[var(--border-strong)] bg-[var(--bg-panel)] text-[var(--ink-primary)] hover:border-[#F59E0B]'
+                }`}
               >
                 <Download className="h-3 w-3" />
                 {busyAction === 'skill'
@@ -320,8 +344,8 @@ export function CliSkillInstaller({
                 ? '在其他电脑 / 服务器上的一键安装命令：'
                 : 'One-line installer for another machine:'
               : isZh
-                ? '一键安装 Tarmac CLI、Agent 与全局 AI Agent Skill：'
-                : 'One-line install for Tarmac CLI, Agent & global AI Agent Skill:'}
+                ? '一键安装 / 升级本机 CLI、Agent 与全局 AI Agent Skill：'
+                : 'One-line install / upgrade for local CLI, Agent & global AI Agent Skill:'}
           </span>
           <div className="inline-flex rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] p-0.5 text-[11px]">
             <button

@@ -143,10 +143,14 @@ export async function startWindowDragging(): Promise<void> {
 }
 
 export interface CliSkillStatus {
+  guiVersion?: string;
   cliInstalled: boolean;
   cliPath: string | null;
+  cliVersion?: string | null;
+  cliOutdated?: boolean;
   cliInPath: boolean;
   skillInstalled: boolean;
+  skillOutdated?: boolean;
   skillPath: string;
   claudeSkillInstalled: boolean;
   claudeSkillPath: string;

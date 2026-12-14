@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowUpCircle,
   Bell,
   BookOpen,
   Box,
@@ -73,6 +74,7 @@ import { getCopy, getInitialLocale, saveLocale, type Locale } from './i18n.ts';
 import {
   clearCloudToken,
   closeWindow,
+  getCliSkillStatus,
   getDesktopPlatform,
   getKeepLocalAlive,
   getLocalBackendStatus,
@@ -80,6 +82,8 @@ import {
   getSavedCloudToken,
   getSavedCloudUrl,
   guessDesktopPlatform,
+  installAgentSkill,
+  installTarmacCli,
   isDesktopApp,
   listenTrayModeSwitch,
   minimizeWindow,
@@ -94,6 +98,7 @@ import {
   stopLocalBackend,
   toggleMaximizeWindow,
   type AppMode,
+  type CliSkillStatus,
   type DesktopPlatform,
 } from './desktop.ts';
 
@@ -158,6 +163,18 @@ export function App() {
   const [tokens, setTokens] = useState<TokenMeta[]>([]);
   const [users, setUsers] = useState<UserAccountRecord[]>([]);
   const [alerts, setAlerts] = useState<AlertEventRecord[]>([]);
+  const [localCliSkillStatus, setLocalCliSkillStatus] = useState<CliSkillStatus | null>(null);
+  const [dismissLocalUpdateBanner, setDismissLocalUpdateBanner] = useState(false);
+  const [upgradingLocalTools, setUpgradingLocalTools] = useState(false);
+  const [upgradingDeviceIds, setUpgradingDeviceIds] = useState<Record<string, boolean>>({});
+  const [upgradingAllDevices, setUpgradingAllDevices] = useState(false);
+
+  useEffect(() => {
+    if (!desktop) return;
+    void getCliSkillStatus()
+      .then((s) => setLocalCliSkillStatus(s))
+      .catch(() => {});
+  }, [desktop]);
   const [alertSettings, setAlertSettings] = useState<AlertSettingsResponse | null>(null);
   const [alertEmailInput, setAlertEmailInput] = useState('');
   const [alertWebhookInput, setAlertWebhookInput] = useState('');
@@ -1372,6 +1389,83 @@ export function App() {
     }
   };
 
+  const handleUpgradeLocalTools = async () => {
+    if (!desktop) return;
+    setUpgradingLocalTools(true);
+    try {
+      await installTarmacCli();
+      const skillRes = await installAgentSkill();
+      setLocalCliSkillStatus(skillRes.status);
+      notify(
+        locale === 'zh'
+          ? '已一键升级本机 CLI 与全局 Agent Skill'
+          : 'Upgraded local CLI and global Agent Skill',
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : locale === 'zh' ? '本机工具升级失败' : 'Local upgrade failed');
+    } finally {
+      setUpgradingLocalTools(false);
+    }
+  };
+
+  const handleQuickUpgradeDevice = async (d: DeviceRecord) => {
+    if (!d.supportsSelfUpdate) {
+      openDeviceDetail(d.id);
+      return;
+    }
+    setUpgradingDeviceIds((prev) => ({ ...prev, [d.id]: true }));
+    try {
+      const res = await api.upgradeDevice(d.id);
+      notify(
+        res.mode === 'heartbeat_queued'
+          ? locale === 'zh'
+            ? `已下发升级任务至 ${d.name}（将在下次心跳自动升级）`
+            : `Queued upgrade for ${d.name} on next heartbeat`
+          : locale === 'zh'
+            ? `${d.name} 需在详情页执行一次旧版升级命令`
+            : `${d.name} requires legacy upgrade command`,
+      );
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : locale === 'zh' ? '触发升级失败' : 'Upgrade failed');
+    } finally {
+      setUpgradingDeviceIds((prev) => {
+        const next = { ...prev };
+        delete next[d.id];
+        return next;
+      });
+    }
+  };
+
+  const handleUpgradeAllOutdated = async () => {
+    const targets = devices.filter(
+      (d) =>
+        d.updateAvailable &&
+        d.supportsSelfUpdate &&
+        d.pendingUpgrade?.status !== 'queued' &&
+        d.pendingUpgrade?.status !== 'in_progress',
+    );
+    if (targets.length === 0) return;
+    setUpgradingAllDevices(true);
+    let queued = 0;
+    try {
+      for (const dev of targets) {
+        const res = await api.upgradeDevice(dev.id);
+        if (res.mode === 'heartbeat_queued') queued += 1;
+      }
+      notify(
+        locale === 'zh'
+          ? `已向 ${queued} 台受控端下发一键升级任务`
+          : `Queued remote upgrade for ${queued} agent(s)`,
+      );
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : locale === 'zh' ? '批量升级失败' : 'Batch upgrade failed');
+    } finally {
+      setUpgradingAllDevices(false);
+    }
+  };
+
   const handleToggleServiceFlag = async (
     s: ServiceRecord,
     field: 'autoRecover' | 'alertOnDown',
@@ -1859,6 +1953,52 @@ export function App() {
         ) : null}
 
         <main ref={mainScrollRef} className="min-h-0 flex-1 overflow-y-auto p-3.5 sm:p-5 md:p-6">
+          {desktop &&
+          !dismissLocalUpdateBanner &&
+          localCliSkillStatus &&
+          (localCliSkillStatus.cliOutdated || localCliSkillStatus.skillOutdated) ? (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs">
+              <div className="text-[var(--accent-text)]">
+                {locale === 'zh'
+                  ? `检测到本机工具落后于桌面端 v${localCliSkillStatus.guiVersion ?? APP_VERSION}（${
+                      [
+                        localCliSkillStatus.cliOutdated
+                          ? `CLI ${localCliSkillStatus.cliVersion ? `v${localCliSkillStatus.cliVersion}` : '旧版'}`
+                          : null,
+                        localCliSkillStatus.skillOutdated ? 'Agent Skill 待同步' : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' / ')
+                    }）。`
+                  : `Local AI tools are behind Desktop v${localCliSkillStatus.guiVersion ?? APP_VERSION}.`}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={upgradingLocalTools}
+                  onClick={() => void handleUpgradeLocalTools()}
+                  className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <ArrowUpCircle className="h-3 w-3" />
+                  {upgradingLocalTools
+                    ? locale === 'zh'
+                      ? '升级中…'
+                      : 'Upgrading…'
+                    : locale === 'zh'
+                      ? '一键升级本机 CLI & Skill'
+                      : 'Upgrade Local CLI & Skill'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissLocalUpdateBanner(true)}
+                  className="rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                >
+                  {locale === 'zh' ? '稍后' : 'Dismiss'}
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {activeDetail?.kind === 'device' ? (() => {
             const targetDevice = devices.find((d) => d.id === activeDetail.id || d.name === activeDetail.id);
             if (!targetDevice) {
@@ -2236,19 +2376,45 @@ export function App() {
                 </button>
               </div>
 
-              {devices.some((d) => d.updateAvailable) ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs">
-                  <div className="text-[var(--accent-text)]">
-                    {locale === 'zh'
-                      ? `有 ${devices.filter((d) => d.updateAvailable).length} 台受控端版本低于当前控制面（v${APP_VERSION}），点进设备详情或执行 `
-                      : `${devices.filter((d) => d.updateAvailable).length} managed agent(s) are behind control plane v${APP_VERSION}. Open device details or run `}
-                    <code className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[11px]">
-                      tarmac devices upgrade &lt;name&gt;
-                    </code>
-                    {locale === 'zh' ? ' 即可升级。' : ' to upgrade.'}
+              {devices.some((d) => d.updateAvailable) ? (() => {
+                const outdatedCount = devices.filter((d) => d.updateAvailable).length;
+                const batchEligibleCount = devices.filter(
+                  (d) =>
+                    d.updateAvailable &&
+                    d.supportsSelfUpdate &&
+                    d.pendingUpgrade?.status !== 'queued' &&
+                    d.pendingUpgrade?.status !== 'in_progress',
+                ).length;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs">
+                    <div className="text-[var(--accent-text)]">
+                      {locale === 'zh'
+                        ? `有 ${outdatedCount} 台受控端版本低于当前控制面（v${APP_VERSION}），可点右侧按钮远程一键升级，或执行 `
+                        : `${outdatedCount} managed agent(s) are behind control plane v${APP_VERSION}. Upgrade from cards or run `}
+                      <code className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[11px]">
+                        tarmac devices upgrade &lt;name&gt;
+                      </code>
+                    </div>
+                    {batchEligibleCount > 0 ? (
+                      <button
+                        type="button"
+                        disabled={upgradingAllDevices}
+                        onClick={() => void handleUpgradeAllOutdated()}
+                        className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                      >
+                        <ArrowUpCircle className="h-3.5 w-3.5" />
+                        {upgradingAllDevices
+                          ? locale === 'zh'
+                            ? '正在下发…'
+                            : 'Queueing…'
+                          : locale === 'zh'
+                            ? `一键升级全部受控端 (${batchEligibleCount})`
+                            : `Upgrade All (${batchEligibleCount})`}
+                      </button>
+                    ) : null}
                   </div>
-                </div>
-              ) : null}
+                );
+              })() : null}
 
               <div className="space-y-3">
                 {devices.map((d) => {
@@ -2344,6 +2510,25 @@ export function App() {
                             onChange={(next) => void handleToggleDeviceAlert(d, next)}
                             label="Offline Alert"
                           />
+                          {(d.updateAvailable || d.pendingUpgrade?.status === 'failed') &&
+                          d.pendingUpgrade?.status !== 'queued' &&
+                          d.pendingUpgrade?.status !== 'in_progress' ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(upgradingDeviceIds[d.id])}
+                              onClick={() => void handleQuickUpgradeDevice(d)}
+                              className="inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                            >
+                              <ArrowUpCircle className="h-3.5 w-3.5" />
+                              {upgradingDeviceIds[d.id]
+                                ? locale === 'zh'
+                                  ? '下发中…'
+                                  : 'Sending…'
+                                : locale === 'zh'
+                                  ? '升级 Agent'
+                                  : 'Upgrade Agent'}
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => openDeviceDetail(d.id)}
