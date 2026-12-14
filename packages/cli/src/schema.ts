@@ -92,8 +92,8 @@ export const COMMAND_GROUPS: CommandGroupSpec[] = [
   },
   {
     name: 'devices',
-    summary: 'List, inspect, register, update, and delete managed hosts',
-    usage: 'tarmac devices <list|inspect|register|update|delete>',
+    summary: 'List, inspect, register, update, upgrade, and delete managed hosts',
+    usage: 'tarmac devices <list|inspect|register|update|upgrade|delete>',
     subcommands: [
       {
         name: 'list',
@@ -140,6 +140,23 @@ export const COMMAND_GROUPS: CommandGroupSpec[] = [
           { name: '--direct-url', type: 'string', description: 'Agent direct URL' },
           { name: '--workspace', type: 'string', description: 'Target workspace profile (use instead of --profile)' },
           DRY_RUN_FLAG,
+        ],
+      },
+      {
+        name: 'upgrade',
+        usage: 'tarmac devices upgrade <idOrName> [--version <ver>] [--url <url>] [--binary <path>] [--queue] [--dry-run] [--json]',
+        summary: 'Upgrade tarmac-agent on a managed host via direct self-update, legacy fallback, binary push, or heartbeat queue',
+        flags: [
+          { name: '--version', type: 'string', description: 'Target release version (default: current control-plane version, or "latest")' },
+          { name: '--url', type: 'string', description: 'Custom release archive download URL (.tar.gz or .zip)' },
+          { name: '--binary', type: 'string', description: 'Local tarmac-agent binary file to push directly via /fs/push and activate' },
+          { name: '--queue', type: 'boolean', description: 'Queue upgrade in Core for next agent heartbeat (>=0.2.2 agents)' },
+          DRY_RUN_FLAG,
+        ],
+        examples: [
+          'tarmac devices upgrade gpu-box --json',
+          'tarmac devices upgrade gpu-box --queue --json',
+          'tarmac devices upgrade gpu-box --binary ./dist/tarmac-agent --json',
         ],
       },
       {
@@ -235,6 +252,23 @@ export const COMMAND_GROUPS: CommandGroupSpec[] = [
         ],
       },
       {
+        name: 'upgrade',
+        usage: 'tarmac devices upgrade <idOrName> [--version <ver>] [--url <url>] [--binary <path>] [--queue] [--dry-run] [--json]',
+        summary: 'Upgrade tarmac-agent on a managed host via direct self-update, legacy fallback, binary push, or heartbeat queue',
+        flags: [
+          { name: '--version', type: 'string', description: 'Target release version (default: current control-plane version, or "latest")' },
+          { name: '--url', type: 'string', description: 'Custom release archive download URL (.tar.gz or .zip)' },
+          { name: '--binary', type: 'string', description: 'Local tarmac-agent binary file to push directly via /fs/push and activate' },
+          { name: '--queue', type: 'boolean', description: 'Queue upgrade in Core for next agent heartbeat (>=0.2.2 agents)' },
+          DRY_RUN_FLAG,
+        ],
+        examples: [
+          'tarmac devices upgrade gpu-box --json',
+          'tarmac devices upgrade gpu-box --queue --json',
+          'tarmac devices upgrade gpu-box --binary ./dist/tarmac-agent --json',
+        ],
+      },
+      {
         name: 'delete',
         usage: 'tarmac services delete <serviceId> [--dry-run] [--json]',
         summary: 'Delete a managed service from Core',
@@ -295,6 +329,23 @@ export const COMMAND_GROUPS: CommandGroupSpec[] = [
         name: 'get',
         usage: 'tarmac secrets get <key> [--json]',
         summary: 'Decrypt and return a secret value (requires read secret permission)',
+      },
+      {
+        name: 'upgrade',
+        usage: 'tarmac devices upgrade <idOrName> [--version <ver>] [--url <url>] [--binary <path>] [--queue] [--dry-run] [--json]',
+        summary: 'Upgrade tarmac-agent on a managed host via direct self-update, legacy fallback, binary push, or heartbeat queue',
+        flags: [
+          { name: '--version', type: 'string', description: 'Target release version (default: current control-plane version, or "latest")' },
+          { name: '--url', type: 'string', description: 'Custom release archive download URL (.tar.gz or .zip)' },
+          { name: '--binary', type: 'string', description: 'Local tarmac-agent binary file to push directly via /fs/push and activate' },
+          { name: '--queue', type: 'boolean', description: 'Queue upgrade in Core for next agent heartbeat (>=0.2.2 agents)' },
+          DRY_RUN_FLAG,
+        ],
+        examples: [
+          'tarmac devices upgrade gpu-box --json',
+          'tarmac devices upgrade gpu-box --queue --json',
+          'tarmac devices upgrade gpu-box --binary ./dist/tarmac-agent --json',
+        ],
       },
       {
         name: 'delete',

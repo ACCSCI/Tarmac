@@ -1,9 +1,11 @@
 import os from 'node:os';
-import type {
-  DeviceHeartbeatRequest,
-  PerformanceProfile,
-  ReportDeviceEventRequest,
-  ReportTaskRunRequest,
+import {
+  TARMAC_VERSION,
+  type DeviceHeartbeatRequest,
+  type PendingUpgrade,
+  type PerformanceProfile,
+  type ReportDeviceEventRequest,
+  type ReportTaskRunRequest,
 } from '@tarmac/shared';
 import {
   collectMetrics,
@@ -14,8 +16,9 @@ import {
 import { TaskScheduler, type ScheduledTaskSpec } from './scheduler.ts';
 import { startAgentServer } from './server.ts';
 import { ServiceSupervisor, type ServiceSupervisorEvent } from './supervisor.ts';
+import { scheduleAgentSelfUpdate } from './updater.ts';
 
-const AGENT_VERSION = '0.2.1';
+const AGENT_VERSION = TARMAC_VERSION;
 
 const PROFILE_INTERVALS: Record<PerformanceProfile, number> = {
   eco: 60,
@@ -142,6 +145,26 @@ interface HeartbeatResponse {
   profile?: unknown;
   heartbeatIntervalSeconds?: unknown;
   scheduledTasks?: unknown;
+  pendingUpgrade?: unknown;
+}
+
+function parsePendingUpgrade(value: unknown): PendingUpgrade | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.targetVersion !== 'string' || !rec.targetVersion.trim()) return undefined;
+  return {
+    targetVersion: rec.targetVersion.trim(),
+    ...(typeof rec.downloadUrl === 'string' && rec.downloadUrl.trim()
+      ? { downloadUrl: rec.downloadUrl.trim() }
+      : {}),
+    requestedAt: typeof rec.requestedAt === 'string' ? rec.requestedAt : new Date().toISOString(),
+    ...(typeof rec.requestedBy === 'string' ? { requestedBy: rec.requestedBy } : {}),
+    status:
+      rec.status === 'queued' || rec.status === 'in_progress' || rec.status === 'failed'
+        ? rec.status
+        : 'queued',
+    error: typeof rec.error === 'string' ? rec.error : null,
+  };
 }
 
 function parseHeartbeatResponse(value: unknown): HeartbeatResponse {
@@ -193,12 +216,17 @@ function parseScheduledTasks(value: unknown): ScheduledTaskSpec[] {
 async function sendHeartbeat(
   options: AgentOptions,
   supervisor?: ServiceSupervisor,
+  upgradeResult?: DeviceHeartbeatRequest['upgradeResult'],
 ): Promise<{
   profile: PerformanceProfile;
   intervalSeconds: number;
   scheduledTasks: ScheduledTaskSpec[];
+  pendingUpgrade?: PendingUpgrade;
 }> {
-  const body = await buildHeartbeat(options, currentProfile, supervisor);
+  const payload = await buildHeartbeat(options, currentProfile, supervisor);
+  const body: DeviceHeartbeatRequest = upgradeResult
+    ? { ...payload, upgradeResult }
+    : payload;
   const url = `${options.coreUrl.replace(/\/+$/, '')}/api/v1/devices/${encodeURIComponent(
     options.deviceId,
   )}/heartbeat`;
@@ -227,11 +255,18 @@ async function sendHeartbeat(
       ? Math.min(3600, Math.max(5, Math.round(data.heartbeatIntervalSeconds)))
       : PROFILE_INTERVALS[nextProfile];
 
-  return { profile: nextProfile, intervalSeconds: intervalFromServer, scheduledTasks: parseScheduledTasks(data.scheduledTasks) };
+  return {
+    profile: nextProfile,
+    intervalSeconds: intervalFromServer,
+    scheduledTasks: parseScheduledTasks(data.scheduledTasks),
+    pendingUpgrade: parsePendingUpgrade(data.pendingUpgrade),
+  };
 }
 
 let currentProfile: PerformanceProfile = 'standard';
 let intervalSeconds = PROFILE_INTERVALS.standard;
+let upgradeInFlight = false;
+let pendingUpgradeFailure: DeviceHeartbeatRequest['upgradeResult'] | undefined;
 
 async function reportServiceEvent(
   options: AgentOptions,
@@ -330,13 +365,38 @@ export async function runAgent(options: AgentOptions): Promise<void> {
     if (stopped) return;
     const startedAt = Date.now();
     try {
-      const result = await sendHeartbeat(options, supervisor);
+      const reportFailure = pendingUpgradeFailure;
+      const result = await sendHeartbeat(options, supervisor, reportFailure);
+      if (reportFailure) {
+        pendingUpgradeFailure = undefined;
+      }
       currentProfile = result.profile;
       intervalSeconds = result.intervalSeconds;
       scheduler.syncTasks(result.scheduledTasks);
       console.log(
         `[tarmac-agent] heartbeat ok (profile ${currentProfile}, next in ${intervalSeconds}s, ${result.scheduledTasks.length} scheduled task(s))`,
       );
+
+      if (result.pendingUpgrade && !upgradeInFlight) {
+        const upgradeReq = result.pendingUpgrade;
+        upgradeInFlight = true;
+        console.log(
+          `[tarmac-agent] starting scheduled upgrade to ${upgradeReq.targetVersion}`,
+        );
+        void scheduleAgentSelfUpdate({
+          targetVersion: upgradeReq.targetVersion,
+          ...(upgradeReq.downloadUrl ? { downloadUrl: upgradeReq.downloadUrl } : {}),
+        }).catch((err: unknown) => {
+          upgradeInFlight = false;
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error(`[tarmac-agent] upgrade error: ${msg}`);
+          pendingUpgradeFailure = {
+            status: 'failed',
+            error: msg.slice(0, 1000),
+            targetVersion: upgradeReq.targetVersion,
+          };
+        });
+      }
     } catch (error) {
       console.error(
         `[tarmac-agent] heartbeat error: ${error instanceof Error ? error.message : String(error)}`,
@@ -374,6 +434,10 @@ export async function runAgent(options: AgentOptions): Promise<void> {
 }
 
 if (import.meta.main) {
+  if (process.argv.includes('--version') || process.argv.includes('-v')) {
+    console.log(`tarmac-agent ${AGENT_VERSION}`);
+    process.exit(0);
+  }
   try {
     const options = resolveAgentOptions();
     void runAgent(options);

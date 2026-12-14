@@ -7,6 +7,7 @@ import {
   CreateTaskRequestSchema,
   CreateTokenRequestSchema,
   RegisterDeviceRequestSchema,
+  TARMAC_VERSION,
   TokenScopeSchema,
   UpdateDeviceRequestSchema,
   UpdateServiceRequestSchema,
@@ -38,6 +39,7 @@ import {
   resolveDeviceId,
   resolveDeviceRecord,
   runTaskNow,
+  upgradeDeviceTarget,
 } from './client.ts';
 import {
   DEFAULT_MAX_OUTPUT_BYTES,
@@ -50,7 +52,7 @@ import { serveMcp } from './mcp.ts';
 import { getPromptCatalog, getPromptTopic, normalizeLang, renderGuide } from './prompts.ts';
 import { getSchema, renderCommandHelp, renderTopLevelHelp } from './schema.ts';
 
-export const CLI_VERSION = '0.2.1';
+export const CLI_VERSION = TARMAC_VERSION;
 
 export interface ParsedArgs {
   positionals: string[];
@@ -898,6 +900,31 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         emit(await client.updateDevice(id, body), json);
         return;
       }
+      if (sub === 'upgrade') {
+        const target = positionals[2];
+        if (!target) {
+          throw new Error(
+            'Usage: tarmac devices upgrade <idOrName> [--version <ver>] [--url <url>] [--binary <path>] [--queue] [--dry-run]',
+          );
+        }
+        const client = await makeClient(parsed);
+        const result = await upgradeDeviceTarget(client, {
+          target,
+          version: stringFlag(flags, 'version'),
+          downloadUrl: stringFlag(flags, 'url'),
+          binaryPath: stringFlag(flags, 'binary'),
+          queue: boolFlag(flags, 'queue') ?? false,
+          dryRun: isDryRun(flags),
+        });
+        emit(
+          result,
+          json,
+          result.dryRun
+            ? `Dry run: ${JSON.stringify(result.payload)}`
+            : `Upgrade triggered for ${String(result.deviceName ?? target)} (${String(result.method)}) -> v${String(result.targetVersion)}`,
+        );
+        return;
+      }
       if (sub === 'delete') {
         const target = positionals[2];
         if (!target) throw new Error('Usage: tarmac devices delete <idOrName>');
@@ -911,7 +938,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         emit(result ?? { ok: true, id }, json, `Deleted device ${id}`);
         return;
       }
-      throw new Error('Usage: tarmac devices <list|inspect|register|update|delete>');
+      throw new Error('Usage: tarmac devices <list|inspect|register|update|upgrade|delete>');
     }
 
     case 'ports': {

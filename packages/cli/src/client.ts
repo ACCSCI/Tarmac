@@ -1,17 +1,21 @@
-import type {
-  AgentDeployServiceRequest,
-  AgentExecRequest,
-  AgentFsPushRequest,
-  CreateServiceRequest,
-  CreateTaskRequest,
-  CreateTokenRequest,
-  IssueTicketRequest,
-  RegisterDeviceRequest,
-  ReportTaskRunRequest,
-  UpdateDeviceRequest,
-  UpdateServiceRequest,
-  UpdateTaskRequest,
-  UpsertSecretRequest,
+import { readFile } from 'node:fs/promises';
+import {
+  TARMAC_VERSION,
+  buildReleaseArchiveUrl,
+  type AgentDeployServiceRequest,
+  type AgentExecRequest,
+  type AgentFsPushRequest,
+  type AgentSelfUpdateRequest,
+  type CreateServiceRequest,
+  type CreateTaskRequest,
+  type CreateTokenRequest,
+  type IssueTicketRequest,
+  type RegisterDeviceRequest,
+  type ReportTaskRunRequest,
+  type UpdateDeviceRequest,
+  type UpdateServiceRequest,
+  type UpdateTaskRequest,
+  type UpsertSecretRequest,
 } from '@tarmac/shared';
 
 export interface CliClientConfig {
@@ -60,6 +64,16 @@ export interface FsPushResult {
   ok: boolean;
   remotePath: string;
   bytesWritten: number;
+}
+
+export interface DirectSelfUpdateResult {
+  ok: boolean;
+  scheduled?: boolean;
+  targetPath?: string;
+  targetVersion?: string;
+  downloadUrl?: string;
+  detectedVersion?: string;
+  [key: string]: unknown;
 }
 
 export interface AlertTestResult {
@@ -190,6 +204,21 @@ export class TarmacClient {
 
   deleteDevice(id: string): Promise<unknown> {
     return this.request('DELETE', `/api/v1/devices/${encodeURIComponent(id)}`);
+  }
+
+  requestDeviceUpgrade(
+    id: string,
+    body?: { targetVersion?: string; downloadUrl?: string },
+  ): Promise<unknown> {
+    return this.request(
+      'POST',
+      `/api/v1/devices/${encodeURIComponent(id)}/upgrade`,
+      body ?? {},
+    );
+  }
+
+  cancelDeviceUpgrade(id: string): Promise<unknown> {
+    return this.request('DELETE', `/api/v1/devices/${encodeURIComponent(id)}/upgrade`);
   }
 
   listPorts(deviceId: string): Promise<unknown> {
@@ -464,6 +493,324 @@ export function directFsPush(
   request: AgentFsPushRequest,
 ): Promise<FsPushResult> {
   return directRequest<FsPushResult>(directUrl, 'POST', '/fs/push', ticket, request);
+}
+
+export function directSelfUpdate(
+  directUrl: string,
+  ticket: string,
+  request: AgentSelfUpdateRequest,
+): Promise<DirectSelfUpdateResult> {
+  return directRequest<DirectSelfUpdateResult>(
+    directUrl,
+    'POST',
+    '/self-update',
+    ticket,
+    request,
+  );
+}
+
+export interface UpgradeDeviceOptions {
+  target: string;
+  version?: string;
+  downloadUrl?: string;
+  binaryPath?: string;
+  queue?: boolean;
+  dryRun?: boolean;
+}
+
+function psQuoteCli(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+function shQuoteCli(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function buildWindowsLegacyUpgradeExec(opts: {
+  downloadUrl?: string;
+  stagedPath?: string;
+}): string {
+  const stageVar = opts.stagedPath ? psQuoteCli(opts.stagedPath) : "''";
+  const urlVar = opts.downloadUrl ? psQuoteCli(opts.downloadUrl) : "''";
+  const inner = `$ErrorActionPreference = 'Stop'
+$Staged = ${stageVar}
+$Url = ${urlVar}
+$Proc = Get-Process -Name 'tarmac-agent' -ErrorAction SilentlyContinue | Select-Object -First 1
+$Target = if ($Proc -and $Proc.Path) { $Proc.Path } else { Join-Path $env:LOCALAPPDATA 'TarmacAgent\\tarmac-agent.exe' }
+$Tmp = Join-Path $env:TEMP ('tarmac-upg-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
+try {
+  if (-not $Staged) {
+    $Zip = Join-Path $Tmp 'agent.zip'
+    $Ext = Join-Path $Tmp 'ext'
+    Invoke-WebRequest -Uri $Url -OutFile $Zip -UseBasicParsing
+    Expand-Archive -LiteralPath $Zip -DestinationPath $Ext -Force
+    $Found = Get-ChildItem -Path $Ext -Recurse -Filter 'tarmac-agent.exe' | Select-Object -First 1
+    if (-not $Found) { throw 'tarmac-agent.exe not found in archive' }
+    $Staged = $Found.FullName
+  }
+  Start-Sleep -Seconds 2
+  Stop-ScheduledTask -TaskName 'TarmacAgent' -ErrorAction SilentlyContinue
+  Get-Process -Name 'tarmac-agent' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Target) | Out-Null
+  $Copied = $false
+  for ($i = 0; $i -lt 15; $i++) {
+    try { Copy-Item -LiteralPath $Staged -Destination $Target -Force; $Copied = $true; break } catch { Start-Sleep -Seconds 1 }
+  }
+  if (-not $Copied) { throw 'Failed to replace tarmac-agent.exe' }
+  if (Get-ScheduledTask -TaskName 'TarmacAgent' -ErrorAction SilentlyContinue) {
+    Start-ScheduledTask -TaskName 'TarmacAgent'
+  } elseif (Test-Path (Join-Path (Split-Path -Parent $Target) 'start-agent.ps1')) {
+    $StartPs = Join-Path (Split-Path -Parent $Target) 'start-agent.ps1'
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$StartPs) -WindowStyle Hidden
+  } else {
+    Start-Process -FilePath $Target -WindowStyle Hidden
+  }
+} finally {
+  Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
+}`;
+  const b64 = Buffer.from(inner, 'utf8').toString('base64');
+  return `$u = Join-Path $env:TEMP ('tarmac-upd-' + [guid]::NewGuid().ToString('N') + '.ps1'); [IO.File]::WriteAllText($u, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))); Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$u) -WindowStyle Hidden; Write-Output 'scheduled'`;
+}
+
+function buildUnixLegacyUpgradeExec(opts: {
+  os: 'linux' | 'darwin';
+  downloadUrl?: string;
+  stagedPath?: string;
+}): string {
+  const stageVar = opts.stagedPath ? shQuoteCli(opts.stagedPath) : "''";
+  const urlVar = opts.downloadUrl ? shQuoteCli(opts.downloadUrl) : "''";
+  const restartBlock =
+    opts.os === 'darwin'
+      ? `UID_NUM="$(id -u)"
+PLIST="$HOME/Library/LaunchAgents/com.tarmac.agent.plist"
+launchctl kickstart -k "gui/\${UID_NUM}/com.tarmac.agent" >/dev/null 2>&1 || {
+  launchctl bootout "gui/\${UID_NUM}" "$PLIST" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/\${UID_NUM}" "$PLIST" >/dev/null 2>&1 || true
+}`
+      : `if command -v systemctl >/dev/null 2>&1 && { $SUDO systemctl is-enabled tarmac-agent >/dev/null 2>&1 || [ -f /etc/systemd/system/tarmac-agent.service ]; }; then
+  $SUDO systemctl restart tarmac-agent
+elif command -v systemctl >/dev/null 2>&1 && { systemctl --user is-enabled tarmac-agent >/dev/null 2>&1 || [ -f "$HOME/.config/systemd/user/tarmac-agent.service" ]; }; then
+  systemctl --user restart tarmac-agent
+fi`;
+
+  const targetDetect =
+    opts.os === 'darwin'
+      ? `TARGET="$HOME/.tarmac-agent/tarmac-agent"`
+      : `if [ -f /etc/systemd/system/tarmac-agent.service ]; then
+  TARGET="/opt/tarmac-agent/tarmac-agent"
+elif [ -x "$HOME/.local/share/tarmac-agent/tarmac-agent" ]; then
+  TARGET="$HOME/.local/share/tarmac-agent/tarmac-agent"
+else
+  TARGET="$(command -v tarmac-agent 2>/dev/null || echo /opt/tarmac-agent/tarmac-agent)"
+fi`;
+
+  const inner = `#!/usr/bin/env bash
+set -euo pipefail
+STAGED=${stageVar}
+URL=${urlVar}
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+sleep 1
+if [ -z "$STAGED" ]; then
+  curl -fsSL "$URL" -o "$TMP/agent.tar.gz"
+  tar -xzf "$TMP/agent.tar.gz" -C "$TMP"
+  STAGED="$(find "$TMP" -type f -name 'tarmac-agent' | head -n 1)"
+  [ -n "$STAGED" ]
+fi
+${targetDetect}
+TARGET_DIR="$(dirname "$TARGET")"
+SUDO=""
+if [ ! -w "$TARGET_DIR" ] && command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo -n"
+fi
+$SUDO cp "$STAGED" "\${TARGET}.new"
+$SUDO chmod 755 "\${TARGET}.new"
+$SUDO mv -f "\${TARGET}.new" "$TARGET"
+${restartBlock}
+`;
+  const b64 = Buffer.from(inner, 'utf8').toString('base64');
+  return `U="/tmp/tarmac-upd-$$.sh"; printf '%s' '${b64}' | base64 -d > "$U"; chmod 700 "$U"; nohup bash "$U" >/dev/null 2>&1 </dev/null & echo scheduled`;
+}
+
+/** Upgrade a managed device agent via heartbeat queue, direct /self-update, binary push, or legacy /exec fallback. */
+export async function upgradeDeviceTarget(
+  client: TarmacClient,
+  options: UpgradeDeviceOptions,
+): Promise<Record<string, unknown>> {
+  const device = await resolveDeviceRecord(client, options.target);
+  const deviceId = typeof device.id === 'string' ? device.id : '';
+  if (!deviceId) {
+    throw new Error(`Resolved device is missing id for "${options.target}"`);
+  }
+  const deviceName = typeof device.name === 'string' ? device.name : deviceId;
+  const fromVersion = typeof device.agentVersion === 'string' ? device.agentVersion : null;
+  const deviceOs = typeof device.os === 'string' ? device.os : 'linux';
+  const deviceArch = typeof device.arch === 'string' ? device.arch : 'x64';
+  const targetVersion = options.version?.trim() || TARMAC_VERSION;
+  const downloadUrl = options.downloadUrl?.trim();
+
+  if (downloadUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(downloadUrl);
+    } catch {
+      throw new Error(`Invalid --url value: ${downloadUrl}`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('--url must use http or https protocol');
+    }
+  }
+
+  if (options.dryRun) {
+    return {
+      dryRun: true,
+      action: 'devices.upgrade',
+      payload: {
+        deviceId,
+        deviceName,
+        fromVersion,
+        targetVersion,
+        mode: options.queue
+          ? 'heartbeat_queue'
+          : options.binaryPath
+            ? 'binary_push'
+            : 'direct_or_exec',
+        ...(downloadUrl ? { downloadUrl } : {}),
+        ...(options.binaryPath ? { binaryPath: options.binaryPath } : {}),
+      },
+    };
+  }
+
+  if (options.queue) {
+    const queued = await client.requestDeviceUpgrade(deviceId, {
+      targetVersion,
+      ...(downloadUrl ? { downloadUrl } : {}),
+    });
+    return {
+      ok: true,
+      deviceId,
+      deviceName,
+      fromVersion,
+      targetVersion,
+      method: 'heartbeat_queue',
+      ...(queued && typeof queued === 'object' ? (queued as Record<string, unknown>) : {}),
+    };
+  }
+
+  const isWin = deviceOs.toLowerCase().startsWith('win');
+  const ticket = await client.issueTicket({
+    deviceId,
+    action: 'admin',
+    secretRefs: [],
+    ttlSeconds: 180,
+  });
+  if (!ticket || typeof ticket.ticket !== 'string' || typeof ticket.directUrl !== 'string') {
+    throw new TarmacApiError(500, 'Core returned an invalid ticket response');
+  }
+
+  if (options.binaryPath) {
+    const buf = await readFile(options.binaryPath);
+    if (buf.byteLength === 0) {
+      throw new Error(`Local binary file is empty: ${options.binaryPath}`);
+    }
+    const remoteStagePath = isWin
+      ? `C:/Users/Public/tarmac-upgrade-${Date.now()}/tarmac-agent.exe`
+      : `/tmp/tarmac-upgrade-${Date.now()}/tarmac-agent`;
+    await directFsPush(ticket.directUrl, ticket.ticket, {
+      remotePath: remoteStagePath,
+      contentBase64: buf.toString('base64'),
+      ...(isWin ? {} : { mode: 0o755 }),
+    });
+
+    try {
+      const res = await directSelfUpdate(ticket.directUrl, ticket.ticket, {
+        targetVersion,
+        stagedBinaryPath: remoteStagePath,
+      });
+      return {
+        ok: true,
+        deviceId,
+        deviceName,
+        fromVersion,
+        targetVersion,
+        method: 'direct_binary_push',
+        ...(res && typeof res === 'object' ? res : {}),
+      };
+    } catch (err) {
+      if (!(err instanceof TarmacApiError) || err.status !== 404) {
+        throw err;
+      }
+      const command = isWin
+        ? buildWindowsLegacyUpgradeExec({ stagedPath: remoteStagePath })
+        : buildUnixLegacyUpgradeExec({
+            os: deviceOs === 'darwin' ? 'darwin' : 'linux',
+            stagedPath: remoteStagePath,
+          });
+      const execResult = await directExec(ticket.directUrl, ticket.ticket, {
+        command,
+        timeoutSeconds: 30,
+        env: {},
+      });
+      return {
+        ok: execResult.exitCode === 0,
+        deviceId,
+        deviceName,
+        fromVersion,
+        targetVersion,
+        method: 'legacy_binary_push_fallback',
+        scheduled: execResult.exitCode === 0,
+        execResult,
+      };
+    }
+  }
+
+  try {
+    const res = await directSelfUpdate(ticket.directUrl, ticket.ticket, {
+      targetVersion,
+      ...(downloadUrl ? { downloadUrl } : {}),
+    });
+    return {
+      ok: true,
+      deviceId,
+      deviceName,
+      fromVersion,
+      targetVersion,
+      method: 'direct_self_update',
+      ...(res && typeof res === 'object' ? res : {}),
+    };
+  } catch (err) {
+    if (!(err instanceof TarmacApiError) || err.status !== 404) {
+      throw err;
+    }
+    const resolvedUrl =
+      downloadUrl ?? buildReleaseArchiveUrl(deviceOs, deviceArch, targetVersion);
+    if (!resolvedUrl) {
+      throw new Error(`No prebuilt release archive mapping for ${deviceOs}/${deviceArch}`);
+    }
+    const command = isWin
+      ? buildWindowsLegacyUpgradeExec({ downloadUrl: resolvedUrl })
+      : buildUnixLegacyUpgradeExec({
+          os: deviceOs === 'darwin' ? 'darwin' : 'linux',
+          downloadUrl: resolvedUrl,
+        });
+    const execResult = await directExec(ticket.directUrl, ticket.ticket, {
+      command,
+      timeoutSeconds: 60,
+      env: {},
+    });
+    return {
+      ok: execResult.exitCode === 0,
+      deviceId,
+      deviceName,
+      fromVersion,
+      targetVersion,
+      method: 'legacy_exec_fallback',
+      downloadUrl: resolvedUrl,
+      scheduled: execResult.exitCode === 0,
+      execResult,
+    };
+  }
 }
 
 function pickTaskRecord(value: unknown): Record<string, unknown> {

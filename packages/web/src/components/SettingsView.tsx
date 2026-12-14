@@ -23,9 +23,14 @@ import {
 } from '../desktop.ts';
 import { ToggleSwitch } from './Primitives.tsx';
 import { CliSkillInstaller } from './CliSkillInstaller.tsx';
+import {
+  DEFAULT_RELEASE_REPO,
+  TARMAC_VERSION,
+  compareSemver,
+} from '@tarmac/shared';
 
-export const APP_VERSION = '0.2.1';
-const GITHUB_REPO = 'ACCSCI/Tarmac';
+export const APP_VERSION = TARMAC_VERSION;
+const GITHUB_REPO = DEFAULT_RELEASE_REPO;
 const GITHUB_RELEASES_API = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const GITHUB_RELEASES_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const DOCS_URL = 'https://accsci.github.io/Tarmac/';
@@ -37,16 +42,6 @@ interface ReleaseInfo {
   htmlUrl: string;
   publishedAt: string | null;
   body: string;
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
 }
 
 interface SettingsViewProps {

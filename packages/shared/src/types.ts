@@ -141,6 +141,13 @@ export const DeviceHeartbeatRequestSchema = z.object({
   hostname: z.string().optional(),
   agentVersion: z.string().optional(),
   directUrl: z.string().optional(),
+  upgradeResult: z
+    .object({
+      status: z.enum(['failed', 'succeeded']),
+      error: z.string().max(1000).optional(),
+      targetVersion: z.string().max(64).optional(),
+    })
+    .optional(),
   metrics: MetricsSnapshotSchema.optional(),
   capabilities: z.array(RuntimeCapabilitySchema).optional(),
   ports: z.array(PortEntrySchema).optional(),
@@ -161,6 +168,31 @@ export const DeviceHeartbeatRequestSchema = z.object({
     .optional(),
 });
 export type DeviceHeartbeatRequest = z.infer<typeof DeviceHeartbeatRequestSchema>;
+
+// ---- Agent Versioning & Upgrade ----
+
+export const PendingUpgradeSchema = z.object({
+  targetVersion: z.string().min(1).max(64),
+  downloadUrl: z.string().url().optional(),
+  requestedAt: z.string(),
+  requestedBy: z.string().optional(),
+  status: z.enum(['queued', 'in_progress', 'failed']),
+  error: z.string().nullable().optional(),
+});
+export type PendingUpgrade = z.infer<typeof PendingUpgradeSchema>;
+
+export const RequestDeviceUpgradeSchema = z.object({
+  targetVersion: z.string().min(1).max(64).optional(),
+  downloadUrl: z.string().url().optional(),
+});
+export type RequestDeviceUpgradeRequest = z.infer<typeof RequestDeviceUpgradeSchema>;
+
+export const AgentSelfUpdateRequestSchema = z.object({
+  targetVersion: z.string().min(1).max(64).default('latest'),
+  downloadUrl: z.string().url().optional(),
+  stagedBinaryPath: z.string().min(1).optional(),
+});
+export type AgentSelfUpdateRequest = z.infer<typeof AgentSelfUpdateRequestSchema>;
 
 // ---- Services ----
 

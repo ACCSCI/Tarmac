@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TARMAC_VERSION } from '@tarmac/shared';
 import {
   parseArgs,
   parseDevicePathRef,
@@ -17,7 +18,12 @@ import {
   upsertProfile,
   writeConfig,
 } from './config.ts';
-import { TarmacApiError, resolveDeviceId, type TarmacClient } from './client.ts';
+import {
+  TarmacApiError,
+  resolveDeviceId,
+  upgradeDeviceTarget,
+  type TarmacClient,
+} from './client.ts';
 import {
   classifyError,
   formatDeviceInspect,
@@ -493,7 +499,7 @@ describe('MCP message handler', () => {
     };
     expect(result.protocolVersion).toBe('2024-11-05');
     expect(result.capabilities.tools).toEqual({});
-    expect(result.serverInfo).toEqual({ name: 'tarmac-mcp', version: '0.2.1' });
+    expect(result.serverInfo).toEqual({ name: 'tarmac-mcp', version: TARMAC_VERSION });
   });
 
   test('returns no response for initialized notification', async () => {
@@ -855,5 +861,136 @@ describe('beginner guide and prompt catalog', () => {
     const ver = parseArgs(['--version', '--json']);
     expect(ver.flags.version).toBe(true);
     expect(ver.json).toBe(true);
+  });
+});
+
+describe('agent versioning & devices upgrade', () => {
+  test('summarizeDevice includes agentVersion, updateAvailable, coreVersion, and pendingUpgrade', () => {
+    const outdated = summarizeDevice({
+      id: 'dev_1',
+      name: 'old-box',
+      status: 'online',
+      os: 'linux',
+      arch: 'x64',
+      profile: 'standard',
+      agentVersion: '0.2.1',
+      coreVersion: '0.2.2',
+      updateAvailable: true,
+    });
+    expect(outdated.agentVersion).toBe('0.2.1');
+    expect(outdated.updateAvailable).toBe(true);
+    expect(outdated.coreVersion).toBe('0.2.2');
+
+    const fresh = summarizeDevice({
+      id: 'dev_2',
+      name: 'new-box',
+      status: 'online',
+      os: 'linux',
+      arch: 'x64',
+      profile: 'standard',
+      agentVersion: '0.2.2',
+      coreVersion: '0.2.2',
+      updateAvailable: false,
+    });
+    expect(fresh.agentVersion).toBe('0.2.2');
+    expect(fresh.updateAvailable).toBe(false);
+    expect(fresh.coreVersion).toBeUndefined();
+  });
+
+  test('supports --dry-run and --queue in upgradeDeviceTarget', async () => {
+    let queuedPayload: unknown = null;
+    const mockClient = makeMockClient({
+      listDevices: async () => ({
+        devices: [
+          {
+            id: 'dev_gpu',
+            name: 'gpu-box',
+            os: 'linux',
+            arch: 'x64',
+            agentVersion: '0.2.2',
+          },
+        ],
+      }),
+      requestDeviceUpgrade: async (_id: string, body: unknown) => {
+        queuedPayload = body;
+        return { mode: 'heartbeat_queued' };
+      },
+    });
+
+    const dry = await upgradeDeviceTarget(mockClient, {
+      target: 'gpu-box',
+      dryRun: true,
+      queue: true,
+    });
+    expect(dry.dryRun).toBe(true);
+    expect(dry.payload).toMatchObject({
+      deviceId: 'dev_gpu',
+      deviceName: 'gpu-box',
+      mode: 'heartbeat_queue',
+    });
+
+    const queued = await upgradeDeviceTarget(mockClient, {
+      target: 'gpu-box',
+      queue: true,
+      version: '0.2.3',
+    });
+    expect(queued.method).toBe('heartbeat_queue');
+    expect(queuedPayload).toEqual({ targetVersion: '0.2.3' });
+  });
+
+  test('falls back to legacy /exec upgrade when agent returns 404 on /self-update', async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; body: unknown }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url, body: parsedBody });
+      if (url.endsWith('/self-update')) {
+        return new Response('404 Not Found', { status: 404, statusText: 'Not Found' });
+      }
+      if (url.endsWith('/exec')) {
+        return new Response(
+          JSON.stringify({ exitCode: 0, stdout: 'scheduled\n', stderr: '', durationMs: 12 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      const mockClient = makeMockClient({
+        listDevices: async () => ({
+          devices: [
+            {
+              id: 'dev_win',
+              name: 'win-gpu-box',
+              os: 'win32',
+              arch: 'x64',
+              agentVersion: '0.2.1',
+            },
+          ],
+        }),
+        issueTicket: async () => ({
+          ticket: 'tok_ticket',
+          directUrl: 'http://127.0.0.1:8788',
+          injectedEnv: {},
+        }),
+      });
+
+      const res = await upgradeDeviceTarget(mockClient, {
+        target: 'win-gpu-box',
+        version: '0.2.2',
+      });
+      expect(res.ok).toBe(true);
+      expect(res.method).toBe('legacy_exec_fallback');
+      expect(res.downloadUrl).toBe(
+        'https://github.com/ACCSCI/Tarmac/releases/download/v0.2.2/tarmac-windows-x64.zip',
+      );
+      expect(calls.length).toBe(2);
+      expect(calls[0]!.url).toBe('http://127.0.0.1:8788/self-update');
+      expect(calls[1]!.url).toBe('http://127.0.0.1:8788/exec');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

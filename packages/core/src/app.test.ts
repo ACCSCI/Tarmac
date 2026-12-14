@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import {
+  TARMAC_VERSION,
   generateId,
   generateRandomToken,
   hashToken,
@@ -129,7 +130,7 @@ describe('@tarmac/core control plane', () => {
     const body = (await res.json()) as Record<string, unknown>;
     expect(body.ok).toBe(true);
     expect(body.runtime).toBe('bun');
-    expect(body.version).toBe('0.2.1');
+    expect(body.version).toBe(TARMAC_VERSION);
     expect(typeof body.now).toBe('string');
   });
 
@@ -1286,5 +1287,187 @@ describe('Better Auth First-Time Setup Gate & Multi-User RBAC', () => {
     expect(cliWhoami.status).toBe(200);
 
     authDb.close();
+  });
+
+  test('migrates legacy devices table, tracks agentVersion, and manages pendingUpgrade lifecycle', async () => {
+    const legacyDb = new BunSqliteDriver(':memory:');
+    // Create pre-0.2.2 devices table missing agent_version & pending_upgrade_json
+    await legacyDb.exec(`
+      CREATE TABLE devices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        hostname TEXT,
+        os TEXT,
+        arch TEXT,
+        profile TEXT NOT NULL DEFAULT 'standard',
+        sleep_policy TEXT NOT NULL DEFAULT 'always_on',
+        offline_alert INTEGER NOT NULL DEFAULT 0,
+        offline_grace_seconds INTEGER NOT NULL DEFAULT 180,
+        disk_alert_percent INTEGER NOT NULL DEFAULT 85,
+        direct_url TEXT,
+        agent_token_hash TEXT,
+        signing_secret_enc TEXT,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        access_endpoints_json TEXT NOT NULL DEFAULT '[]',
+        capabilities_json TEXT NOT NULL DEFAULT '[]',
+        metrics_json TEXT,
+        ports_json TEXT NOT NULL DEFAULT '[]',
+        notes TEXT,
+        last_seen_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    await createTables(legacyDb);
+    const cols = await legacyDb.query<{ name: string }>('PRAGMA table_info(devices)');
+    expect(cols.map((c) => c.name)).toContain('agent_version');
+    expect(cols.map((c) => c.name)).toContain('pending_upgrade_json');
+
+    const vApp = createApp({ db: legacyDb, masterKey: MASTER_KEY, runtime: 'bun', localMode: true });
+
+    const regLegacy = await vApp.request('http://localhost/api/v1/devices', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'legacy-box', os: 'linux', arch: 'x64' }),
+    });
+    expect(regLegacy.status).toBe(201);
+    const regBody = (await regLegacy.json()) as { device: { id: string }; agentToken: string };
+    const legacyDevId = regBody.device.id;
+
+    // Legacy 0.2.1 heartbeat
+    await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${regBody.agentToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ agentVersion: '0.2.1' }),
+    });
+
+    const inspectLegacy = (
+      (await (await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}`)).json()) as {
+        device: {
+          agentVersion: string;
+          coreVersion: string;
+          updateAvailable: boolean;
+          supportsSelfUpdate: boolean;
+        };
+      }
+    ).device;
+    expect(inspectLegacy.agentVersion).toBe('0.2.1');
+    expect(inspectLegacy.coreVersion).toBe(TARMAC_VERSION);
+    expect(inspectLegacy.updateAvailable).toBe(true);
+    expect(inspectLegacy.supportsSelfUpdate).toBe(false);
+
+    const overviewRes = (await (
+      await vApp.request('http://localhost/api/v1/overview')
+    ).json()) as {
+      coreVersion: string;
+      counts: { outdatedDevices: number };
+    };
+    expect(overviewRes.coreVersion).toBe(TARMAC_VERSION);
+    expect(overviewRes.counts.outdatedDevices).toBe(1);
+
+    // Queueing upgrade on 0.2.1 reports cli_required
+    const reqLegacyUpgrade = (await (
+      await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/upgrade`, {
+        method: 'POST',
+      })
+    ).json()) as { mode: string; supportsSelfUpdate: boolean };
+    expect(reqLegacyUpgrade.mode).toBe('cli_required');
+    expect(reqLegacyUpgrade.supportsSelfUpdate).toBe(false);
+
+    // Cancel works cleanly
+    const delUpgrade = await vApp.request(
+      `http://localhost/api/v1/devices/${legacyDevId}/upgrade`,
+      { method: 'DELETE' },
+    );
+    expect(delUpgrade.status).toBe(200);
+
+    // Simulate self-updatable agent (0.2.2) targeting 0.2.3
+    await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${regBody.agentToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ agentVersion: '0.2.2' }),
+    });
+
+    const reqModernUpgrade = (await (
+      await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/upgrade`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ targetVersion: '0.2.3' }),
+      })
+    ).json()) as { mode: string; supportsSelfUpdate: boolean; pendingUpgrade: { status: string } };
+    expect(reqModernUpgrade.mode).toBe('heartbeat_queued');
+    expect(reqModernUpgrade.supportsSelfUpdate).toBe(true);
+    expect(reqModernUpgrade.pendingUpgrade.status).toBe('queued');
+
+    // First 0.2.2 heartbeat receives pendingUpgrade and transitions DB to in_progress
+    const hbDispatch = (await (
+      await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${regBody.agentToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ agentVersion: '0.2.2' }),
+      })
+    ).json()) as { pendingUpgrade: { targetVersion: string; status: string } | null };
+    expect(hbDispatch.pendingUpgrade?.targetVersion).toBe('0.2.3');
+
+    const duringUpgrade = (
+      (await (await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}`)).json()) as {
+        device: { pendingUpgrade: { status: string } | null };
+      }
+    ).device;
+    expect(duringUpgrade.pendingUpgrade?.status).toBe('in_progress');
+
+    // Failure report marks pendingUpgrade failed
+    await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${regBody.agentToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        agentVersion: '0.2.2',
+        upgradeResult: { status: 'failed', error: 'Checksum mismatch' },
+      }),
+    });
+    const failedState = (
+      (await (await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}`)).json()) as {
+        device: { pendingUpgrade: { status: string; error: string | null } | null };
+      }
+    ).device;
+    expect(failedState.pendingUpgrade?.status).toBe('failed');
+    expect(failedState.pendingUpgrade?.error).toBe('Checksum mismatch');
+
+    // Upgraded agent heartbeat (0.2.3) automatically clears pendingUpgrade
+    await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${regBody.agentToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ agentVersion: '0.2.3' }),
+    });
+    const clearedState = (
+      (await (await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}`)).json()) as {
+        device: {
+          agentVersion: string;
+          updateAvailable: boolean;
+          pendingUpgrade: unknown;
+        };
+      }
+    ).device;
+    expect(clearedState.agentVersion).toBe('0.2.3');
+    expect(clearedState.updateAvailable).toBe(false);
+    expect(clearedState.pendingUpgrade).toBeNull();
+
+    legacyDb.close();
   });
 });

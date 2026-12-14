@@ -5,6 +5,7 @@ import type {
   DeviceStatus,
   HealthCheckConfig,
   MetricsSnapshot,
+  PendingUpgrade,
   PerformanceProfile,
   PortEntry,
   RegisterDeviceRequest,
@@ -35,6 +36,11 @@ export interface DeviceRecord {
   capabilities: RuntimeCapability[];
   metrics: MetricsSnapshot | null;
   ports: PortEntry[];
+  agentVersion?: string | null;
+  coreVersion?: string;
+  updateAvailable?: boolean;
+  supportsSelfUpdate?: boolean;
+  pendingUpgrade?: PendingUpgrade | null;
   notes: string | null;
   lastSeenAt: string | null;
   status: DeviceStatus;
@@ -143,11 +149,13 @@ export interface TaskRecord {
 }
 
 export interface OverviewResponse {
+  coreVersion?: string;
   counts: {
     devicesTotal: number;
     devicesOnline: number;
     devicesSleeping: number;
     devicesOffline: number;
+    outdatedDevices?: number;
     servicesTotal: number;
     servicesHealthy: number;
     servicesUnhealthy: number;
@@ -359,6 +367,28 @@ export class TarmacApi {
     return this.req<{ deleted: boolean }>(`/api/v1/devices/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
+  }
+
+  upgradeDevice(id: string, body?: { targetVersion?: string; downloadUrl?: string }) {
+    return this.req<{
+      ok: boolean;
+      deviceId: string;
+      currentVersion: string | null;
+      targetVersion: string;
+      supportsSelfUpdate: boolean;
+      mode: 'heartbeat_queued' | 'cli_required';
+      pendingUpgrade: PendingUpgrade;
+    }>(`/api/v1/devices/${encodeURIComponent(id)}/upgrade`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  cancelDeviceUpgrade(id: string) {
+    return this.req<{ ok: boolean; deviceId: string }>(
+      `/api/v1/devices/${encodeURIComponent(id)}/upgrade`,
+      { method: 'DELETE' },
+    );
   }
 
   listServices(deviceId?: string) {

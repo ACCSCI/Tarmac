@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowUpCircle,
   Bell,
   Box,
   Check,
@@ -18,8 +19,9 @@ import {
   Server,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
-import type { PerformanceProfile, SleepPolicy } from '@tarmac/shared';
+import { buildReleaseArchiveUrl, TARMAC_VERSION, type PerformanceProfile, type SleepPolicy } from '@tarmac/shared';
 import {
   formatBytes,
   formatRelativeTime,
@@ -85,6 +87,8 @@ export function DeviceDetailView({
   const [notes, setNotes] = useState(device.notes ?? '');
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [upgrading, setUpgrading] = useState(false);
+  const [cancelingUpgrade, setCancelingUpgrade] = useState(false);
   const [portQuery, setPortQuery] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -210,9 +214,56 @@ export function DeviceDetailView({
     }
   };
 
+  const handleTriggerUpgrade = async () => {
+    setUpgrading(true);
+    try {
+      const res = await api.upgradeDevice(device.id);
+      onNotify(
+        res.mode === 'heartbeat_queued'
+          ? zh
+            ? `已下发升级任务至 ${device.name}（将在下次心跳自动升级）`
+            : `Queued agent upgrade for ${device.name} on next heartbeat`
+          : zh
+            ? `已标记升级意向；由于当前为旧版 Agent，请按下方命令一键升级`
+            : `Upgrade marked; legacy agent requires one-time CLI/shell upgrade below`,
+      );
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : zh ? '触发升级失败' : 'Failed to trigger upgrade');
+    } finally {
+      setUpgrading(false);
+    }
+  };
+
+  const handleCancelUpgrade = async () => {
+    setCancelingUpgrade(true);
+    try {
+      await api.cancelDeviceUpgrade(device.id);
+      onNotify(zh ? '已清除升级状态' : 'Cleared pending upgrade state');
+      await onRefresh();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : zh ? '取消失败' : 'Failed to clear upgrade');
+    } finally {
+      setCancelingUpgrade(false);
+    }
+  };
+
   const disks = device.metrics?.disks ?? [];
   const gpus = device.metrics?.gpus ?? [];
   const hw = device.metrics?.hardware;
+  const targetVersion = device.coreVersion ?? TARMAC_VERSION;
+  const pendingUpgrade = device.pendingUpgrade ?? null;
+  const isUpgradingState =
+    pendingUpgrade?.status === 'queued' || pendingUpgrade?.status === 'in_progress';
+  const showUpgradeSection = Boolean(device.updateAvailable || pendingUpgrade);
+  const releaseArchiveUrl = buildReleaseArchiveUrl(device.os, device.arch, targetVersion);
+  const cliUpgradeCmd = `tarmac devices upgrade ${device.name} --json`;
+  const shellUpgradeCmd =
+    device.os.toLowerCase().startsWith('win')
+      ? `$u='${releaseArchiveUrl ?? 'https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-windows-x64.zip'}'; $z="$env:TEMP\\ta.zip"; $e="$env:TEMP\\ta-ext"; iwr $u -OutFile $z -UseBasicParsing; Expand-Archive $z $e -Force; $b=(gci $e -Recurse -Filter tarmac-agent.exe|select -First 1).FullName; Stop-ScheduledTask TarmacAgent -EA SilentlyContinue; Stop-Process -Name tarmac-agent -Force -EA SilentlyContinue; Copy-Item $b "$env:LOCALAPPDATA\\TarmacAgent\\tarmac-agent.exe" -Force; Start-ScheduledTask TarmacAgent`
+      : device.os === 'darwin'
+        ? `U='${releaseArchiveUrl ?? 'https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-darwin-arm64.tar.gz'}'; T=$(mktemp -d); curl -fsSL "$U" -o "$T/a.tgz"; tar -xzf "$T/a.tgz" -C "$T"; B=$(find "$T" -name tarmac-agent -type f|head -n1); cp "$B" ~/.tarmac-agent/tarmac-agent.new && chmod 755 ~/.tarmac-agent/tarmac-agent.new && mv -f ~/.tarmac-agent/tarmac-agent.new ~/.tarmac-agent/tarmac-agent && launchctl kickstart -k "gui/$(id -u)/com.tarmac.agent"`
+        : `U='${releaseArchiveUrl ?? 'https://github.com/ACCSCI/Tarmac/releases/latest/download/tarmac-linux-x64.tar.gz'}'; T=$(mktemp -d); curl -fsSL "$U" -o "$T/a.tgz"; tar -xzf "$T/a.tgz" -C "$T"; B=$(find "$T" -name tarmac-agent -type f|head -n1); if [ -f /etc/systemd/system/tarmac-agent.service ]; then sudo cp "$B" /opt/tarmac-agent/tarmac-agent.new && sudo chmod 755 /opt/tarmac-agent/tarmac-agent.new && sudo mv -f /opt/tarmac-agent/tarmac-agent.new /opt/tarmac-agent/tarmac-agent && sudo systemctl restart tarmac-agent; else cp "$B" ~/.local/share/tarmac-agent/tarmac-agent.new && chmod 755 ~/.local/share/tarmac-agent/tarmac-agent.new && mv -f ~/.local/share/tarmac-agent/tarmac-agent.new ~/.local/share/tarmac-agent/tarmac-agent && systemctl --user restart tarmac-agent; fi`;
 
   return (
     <div className="space-y-6">
@@ -242,6 +293,16 @@ export function DeviceDetailView({
               <span className="rounded bg-[var(--bg-panel-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
                 {device.sleepPolicy}
               </span>
+              {device.agentVersion ? (
+                <span className="rounded bg-[var(--bg-panel-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                  Agent v{device.agentVersion}
+                </span>
+              ) : null}
+              {device.updateAvailable ? (
+                <span className="rounded border border-[#F59E0B]/45 bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-text)]">
+                  {zh ? `可升级 → v${targetVersion}` : `Update → v${targetVersion}`}
+                </span>
+              ) : null}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-[var(--ink-muted)]">
@@ -262,6 +323,17 @@ export function DeviceDetailView({
           </div>
 
           <div className="flex items-center gap-2">
+            {device.updateAvailable && device.supportsSelfUpdate && !isUpgradingState ? (
+              <button
+                type="button"
+                disabled={upgrading}
+                onClick={() => void handleTriggerUpgrade()}
+                className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+              >
+                <ArrowUpCircle className="h-3.5 w-3.5" />
+                {upgrading ? (zh ? '下发中…' : 'Queueing…') : zh ? '升级 Agent' : 'Upgrade Agent'}
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => void handleRefresh()}
@@ -281,6 +353,117 @@ export function DeviceDetailView({
           </div>
         </div>
       </div>
+
+      {/* Agent Version & Remote Upgrade */}
+      {showUpgradeSection ? (
+        <div
+          className={`rounded-lg border p-4 space-y-3 ${
+            pendingUpgrade?.status === 'failed'
+              ? 'border-[#EF4444]/40 bg-[#EF4444]/10'
+              : isUpgradingState
+                ? 'border-[#3B82F6]/40 bg-[#3B82F6]/10'
+                : 'border-[#F59E0B]/40 bg-[var(--accent-soft)]'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+                <ArrowUpCircle className="h-4 w-4 text-[var(--accent)]" />
+                {zh ? 'Agent 版本与远程升级' : 'Agent Version & Remote Upgrade'}
+              </div>
+              <p className="text-xs text-[var(--ink-secondary)]">
+                {pendingUpgrade?.status === 'queued'
+                  ? zh
+                    ? `已排队升级到 v${pendingUpgrade.targetVersion}，等待受控端下次心跳拉取并重启…`
+                    : `Queued upgrade to v${pendingUpgrade.targetVersion}; waiting for next agent heartbeat…`
+                  : pendingUpgrade?.status === 'in_progress'
+                    ? zh
+                      ? `受控端正在下载并替换新版 Agent（v${pendingUpgrade.targetVersion}），完成后将自动上线。`
+                      : `Agent is downloading and swapping to v${pendingUpgrade.targetVersion}; it will reconnect shortly.`
+                    : pendingUpgrade?.status === 'failed'
+                      ? `${zh ? '升级失败：' : 'Upgrade failed: '}${pendingUpgrade.error || 'Unknown error'}`
+                      : device.supportsSelfUpdate
+                        ? zh
+                          ? `当前受控端版本为 v${device.agentVersion}，控制面版本为 v${targetVersion}，支持心跳通道远程一键升级。`
+                          : `Agent is running v${device.agentVersion} (control plane v${targetVersion}). Supports one-click remote self-update.`
+                        : zh
+                          ? `当前受控端为 v${device.agentVersion}（低于 v0.2.2，尚无云端自更新端点）。使用下方 CLI 一键命令即可升级到 v${targetVersion}，之后便可直接面板一键升级。`
+                          : `Agent v${device.agentVersion} predates v0.2.2 self-update. Run the one-time CLI or shell command below to upgrade to v${targetVersion}.`}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {device.supportsSelfUpdate && !isUpgradingState ? (
+                <button
+                  type="button"
+                  disabled={upgrading}
+                  onClick={() => void handleTriggerUpgrade()}
+                  className="inline-flex items-center gap-1.5 rounded bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  {upgrading
+                    ? zh
+                      ? '正在下发…'
+                      : 'Sending…'
+                    : pendingUpgrade?.status === 'failed'
+                      ? zh
+                        ? '重试远程升级'
+                        : 'Retry Upgrade'
+                      : zh
+                        ? '远程一键升级'
+                        : 'One-Click Remote Upgrade'}
+                </button>
+              ) : null}
+              {pendingUpgrade ? (
+                <button
+                  type="button"
+                  disabled={cancelingUpgrade}
+                  onClick={() => void handleCancelUpgrade()}
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  {zh ? '清除状态' : 'Clear'}
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {!device.supportsSelfUpdate ? (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                  <span>{zh ? '方式 1：通过本机 CLI 一键远程升级（推荐）' : 'Option 1: One-click CLI upgrade (Recommended)'}</span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('upgrade-cli', cliUpgradeCmd)}
+                    className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
+                  >
+                    {copiedKey === 'upgrade-cli' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === 'upgrade-cli' ? (zh ? '已复制' : 'Copied') : zh ? '复制' : 'Copy'}
+                  </button>
+                </div>
+                <pre className="overflow-x-auto font-mono text-[11px] text-[var(--ink-primary)]">{cliUpgradeCmd}</pre>
+              </div>
+              <div className="rounded border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                  <span>{zh ? `方式 2：在 ${device.name} 本机执行升级` : `Option 2: Run directly on ${device.name}`}</span>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('upgrade-shell', shellUpgradeCmd)}
+                    className="inline-flex items-center gap-1 text-[var(--accent-text)] hover:underline"
+                  >
+                    {copiedKey === 'upgrade-shell' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === 'upgrade-shell' ? (zh ? '已复制' : 'Copied') : zh ? '复制' : 'Copy'}
+                  </button>
+                </div>
+                <pre className="max-h-16 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[10px] text-[var(--ink-secondary)]">
+                  {shellUpgradeCmd}
+                </pre>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Resource Telemetry + Hardware */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

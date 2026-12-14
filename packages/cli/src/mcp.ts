@@ -5,6 +5,7 @@ import {
   CreateServiceRequestSchema,
   CreateTaskRequestSchema,
   RegisterDeviceRequestSchema,
+  TARMAC_VERSION,
   UpdateDeviceRequestSchema,
   UpsertSecretRequestSchema,
   type ServiceRunner,
@@ -20,6 +21,7 @@ import {
   resolveDeviceId,
   resolveDeviceRecord,
   runTaskNow,
+  upgradeDeviceTarget,
 } from './client.ts';
 import { resolveConfig } from './config.ts';
 import {
@@ -31,7 +33,7 @@ import {
 } from './disclosure.ts';
 
 const PROTOCOL_VERSION = '2024-11-05';
-const SERVER_INFO = { name: 'tarmac-mcp', version: '0.2.1' };
+const SERVER_INFO = { name: 'tarmac-mcp', version: TARMAC_VERSION };
 
 interface McpTool {
   name: string;
@@ -117,6 +119,21 @@ export const TOOLS: McpTool[] = [
     description: 'Delete a registered device from the control plane.',
     inputSchema: objectSchema(
       { deviceId: { type: 'string', description: 'Device ID or name' } },
+      ['deviceId'],
+    ),
+  },
+  {
+    name: 'devices_upgrade',
+    description:
+      'Upgrade tarmac-agent on a device (accepts ID or name) via direct self-update, legacy fallback, or heartbeat queue.',
+    inputSchema: objectSchema(
+      {
+        deviceId: { type: 'string', description: 'Device ID or name' },
+        version: { type: 'string', description: 'Target version tag (default: current Core version)' },
+        downloadUrl: { type: 'string', description: 'Optional custom archive URL (.tar.gz or .zip)' },
+        binaryPath: { type: 'string', description: 'Optional local binary file path to push directly' },
+        queue: { type: 'boolean', description: 'Queue upgrade in Core for next heartbeat instead of calling agent directly' },
+      },
       ['deviceId'],
     ),
   },
@@ -647,6 +664,15 @@ async function callTool(name: string, args: Args, client: TarmacClient): Promise
     case 'devices_delete': {
       const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
       return client.deleteDevice(deviceId);
+    }
+    case 'devices_upgrade': {
+      return upgradeDeviceTarget(client, {
+        target: requireString(args, 'deviceId'),
+        version: optionalString(args, 'version'),
+        downloadUrl: optionalString(args, 'downloadUrl'),
+        binaryPath: optionalString(args, 'binaryPath'),
+        queue: optionalBoolean(args, 'queue') ?? false,
+      });
     }
     case 'ports_list': {
       const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));

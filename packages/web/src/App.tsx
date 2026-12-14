@@ -60,7 +60,7 @@ import { IssueTokenModal } from './components/IssueTokenModal.tsx';
 import { AddDeviceModal } from './components/AddDeviceModal.tsx';
 import { AuthorizeDeviceView } from './components/AuthorizeDeviceView.tsx';
 import { SpotlightTour } from './components/SpotlightTour.tsx';
-import { SettingsView } from './components/SettingsView.tsx';
+import { SettingsView, APP_VERSION } from './components/SettingsView.tsx';
 import { DeviceDetailView } from './components/DeviceDetailView.tsx';
 import { ServiceDetailView } from './components/ServiceDetailView.tsx';
 import {
@@ -2236,6 +2236,20 @@ export function App() {
                 </button>
               </div>
 
+              {devices.some((d) => d.updateAvailable) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs">
+                  <div className="text-[var(--accent-text)]">
+                    {locale === 'zh'
+                      ? `有 ${devices.filter((d) => d.updateAvailable).length} 台受控端版本低于当前控制面（v${APP_VERSION}），点进设备详情或执行 `
+                      : `${devices.filter((d) => d.updateAvailable).length} managed agent(s) are behind control plane v${APP_VERSION}. Open device details or run `}
+                    <code className="rounded bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[11px]">
+                      tarmac devices upgrade &lt;name&gt;
+                    </code>
+                    {locale === 'zh' ? ' 即可升级。' : ' to upgrade.'}
+                  </div>
+                </div>
+              ) : null}
+
               <div className="space-y-3">
                 {devices.map((d) => {
                   const devServices = services.filter((s) => s.deviceId === d.id);
@@ -2259,6 +2273,31 @@ export function App() {
                             <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
                               {d.sleepPolicy}
                             </span>
+                            {d.agentVersion ? (
+                              <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                Agent v{d.agentVersion}
+                              </span>
+                            ) : null}
+                            {d.pendingUpgrade &&
+                            (d.pendingUpgrade.status === 'queued' ||
+                              d.pendingUpgrade.status === 'in_progress') ? (
+                              <span className="rounded border border-[#3B82F6]/40 bg-[#3B82F6]/15 px-1.5 py-0.5 font-mono text-[10px] text-[#60A5FA]">
+                                {locale === 'zh' ? '升级中…' : 'Upgrading…'}
+                              </span>
+                            ) : d.pendingUpgrade?.status === 'failed' ? (
+                              <span
+                                className="rounded border border-[#EF4444]/40 bg-[#EF4444]/15 px-1.5 py-0.5 font-mono text-[10px] text-[var(--danger-text)]"
+                                title={d.pendingUpgrade.error ?? undefined}
+                              >
+                                {locale === 'zh' ? '升级失败' : 'Upgrade failed'}
+                              </span>
+                            ) : d.updateAvailable ? (
+                              <span className="rounded border border-[#F59E0B]/45 bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--accent-text)]">
+                                {locale === 'zh'
+                                  ? `可升级 → v${d.coreVersion ?? APP_VERSION}`
+                                  : `Update → v${d.coreVersion ?? APP_VERSION}`}
+                              </span>
+                            ) : null}
                             {devServices.length > 0 ? (
                               <span className="rounded bg-[var(--bg-panel-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-text)]">
                                 {devServices.length} {locale === 'zh' ? '服务' : 'svc'}

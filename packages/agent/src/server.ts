@@ -8,9 +8,12 @@ import {
   AgentDeployServiceRequestSchema,
   AgentExecRequestSchema,
   AgentFsPushRequestSchema,
+  AgentSelfUpdateRequestSchema,
   AgentServiceActionRequestSchema,
+  TARMAC_VERSION,
   verifyTicket,
   type AgentExecRequest,
+  type AgentSelfUpdateRequest,
   type PerformanceProfile,
   type TokenAction,
 } from '@tarmac/shared';
@@ -21,6 +24,7 @@ import {
   listListeningPorts,
 } from './collector.ts';
 import type { ServiceSupervisor } from './supervisor.ts';
+import { scheduleAgentSelfUpdate } from './updater.ts';
 
 export interface AgentServerConfig {
   deviceId: string;
@@ -30,6 +34,7 @@ export interface AgentServerConfig {
   port?: number;
   directUrl?: string;
   supervisor?: ServiceSupervisor;
+  onSelfUpdate?: (req: AgentSelfUpdateRequest) => Promise<unknown>;
 }
 
 export interface ExecResult {
@@ -175,7 +180,13 @@ export function createAgentApp(config: AgentServerConfig): Hono {
   }
 
   app.get('/health', (c) =>
-    c.json({ ok: true, deviceId: config.deviceId, profile: config.profile }),
+    c.json({
+      ok: true,
+      deviceId: config.deviceId,
+      profile: config.profile,
+      version: TARMAC_VERSION,
+      supportsSelfUpdate: true,
+    }),
   );
 
   app.get('/info', async (c) => {
@@ -185,6 +196,7 @@ export function createAgentApp(config: AgentServerConfig): Hono {
     const metrics = await collectMetrics();
     return c.json({
       deviceId: config.deviceId,
+      agentVersion: TARMAC_VERSION,
       profile: config.profile,
       metrics,
       capabilities: getCapabilities(),
@@ -352,6 +364,40 @@ export function createAgentApp(config: AgentServerConfig): Hono {
         await chmod(target, parsed.data.mode);
       }
       return c.json({ ok: true, remotePath: target, bytesWritten: data.byteLength });
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        500,
+      );
+    }
+  });
+
+  app.post('/self-update', async (c) => {
+    const denied = await authenticate(c, ['admin']);
+    if (denied) return denied;
+
+    const raw = await c.req.text();
+    let parsedBody: unknown = {};
+    if (raw.trim().length > 0) {
+      try {
+        parsedBody = JSON.parse(raw);
+      } catch {
+        return c.json({ error: 'Invalid JSON body' }, 400);
+      }
+    }
+
+    const parsed = AgentSelfUpdateRequestSchema.safeParse(parsedBody);
+    if (!parsed.success) {
+      return c.json(
+        { error: 'Invalid self-update request', details: parsed.error.flatten() },
+        400,
+      );
+    }
+
+    try {
+      const handler = config.onSelfUpdate ?? ((req) => scheduleAgentSelfUpdate(req));
+      const result = await handler(parsed.data);
+      return c.json(result);
     } catch (error) {
       return c.json(
         { error: error instanceof Error ? error.message : String(error) },

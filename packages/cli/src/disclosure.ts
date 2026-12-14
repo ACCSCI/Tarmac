@@ -72,6 +72,10 @@ export function summarizeDevice(device: Record<string, unknown>): Record<string,
     arch: device.arch ?? null,
     profile: device.profile ?? null,
     directUrl: device.directUrl ?? null,
+    agentVersion: device.agentVersion ?? null,
+    updateAvailable: Boolean(device.updateAvailable),
+    ...(device.updateAvailable && device.coreVersion ? { coreVersion: device.coreVersion } : {}),
+    ...(device.pendingUpgrade ? { pendingUpgrade: device.pendingUpgrade } : {}),
     ...(hardware?.osPretty ? { osPretty: hardware.osPretty } : {}),
     ...(hardware?.cpuModel ? { cpuModel: hardware.cpuModel } : {}),
     cpuPercent: metrics?.cpuPercent ?? null,
@@ -117,6 +121,13 @@ export function formatDeviceInspect(
       arch: device.arch ?? null,
       profile: device.profile ?? null,
       directUrl: device.directUrl ?? null,
+      agentVersion: device.agentVersion ?? null,
+      ...(device.coreVersion !== undefined ? { coreVersion: device.coreVersion } : {}),
+      ...(device.updateAvailable !== undefined ? { updateAvailable: device.updateAvailable } : {}),
+      ...(device.supportsSelfUpdate !== undefined
+        ? { supportsSelfUpdate: device.supportsSelfUpdate }
+        : {}),
+      ...(device.pendingUpgrade ? { pendingUpgrade: device.pendingUpgrade } : {}),
       lastSeenAt: device.lastSeenAt ?? null,
     };
 
@@ -225,12 +236,18 @@ export function classifyError(error: unknown): ClassifiedError {
       };
     }
     if (error.status === 404) {
+      const isAgentEndpoint =
+        message.includes('/self-update') ||
+        message.startsWith('Agent returned 404') ||
+        message === '404 Not Found';
       return {
-        code: 'NOT_FOUND',
+        code: isAgentEndpoint ? 'AGENT_OUTDATED_OR_NOT_FOUND' : 'NOT_FOUND',
         exitCode: 4,
         status: 404,
         error: message,
-        hint: 'Verify the target ID or name with `tarmac devices list --json` or `tarmac services list --json`.',
+        hint: isAgentEndpoint
+          ? 'The target agent returned 404 and may be running an older version. Upgrade it via `tarmac devices upgrade <idOrName>`.'
+          : 'Verify the target ID or name with `tarmac devices list --json` or `tarmac services list --json`.',
       };
     }
     if (error.status === 400 || error.status === 422) {

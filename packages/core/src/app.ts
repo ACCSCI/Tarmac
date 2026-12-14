@@ -12,6 +12,8 @@ import {
   RegisterDeviceRequestSchema,
   ReportDeviceEventRequestSchema,
   ReportTaskRunRequestSchema,
+  RequestDeviceUpgradeSchema,
+  TARMAC_VERSION,
   TokenScopeSchema,
   UpdateDeviceRequestSchema,
   UpdateServiceRequestSchema,
@@ -20,16 +22,20 @@ import {
   canAccessDevice,
   canAccessSecret,
   canPerformAction,
+  compareSemver,
   decryptSecret,
   encryptSecret,
   generateId,
   generateRandomToken,
   hashToken,
+  isAgentOutdated,
   signTicket,
+  supportsSelfUpdate,
 } from '@tarmac/shared';
 import type {
   AccessEndpoint,
   MetricsSnapshot,
+  PendingUpgrade,
   PortEntry,
   ReportTaskRunRequest,
   RuntimeCapability,
@@ -125,6 +131,8 @@ interface DeviceRow {
   capabilities_json: string;
   metrics_json: string | null;
   ports_json: string;
+  agent_version: string | null;
+  pending_upgrade_json: string | null;
   notes: string | null;
   last_seen_at: string | null;
   created_at: string;
@@ -320,6 +328,11 @@ function mapDevice(row: DeviceRow, nowMs = Date.now()) {
     capabilities: parseJson<RuntimeCapability[]>(row.capabilities_json, []),
     metrics: parseJson<MetricsSnapshot | null>(row.metrics_json, null),
     ports: parseJson<PortEntry[]>(row.ports_json, []),
+    agentVersion: row.agent_version,
+    coreVersion: TARMAC_VERSION,
+    updateAvailable: isAgentOutdated(row.agent_version, TARMAC_VERSION),
+    supportsSelfUpdate: supportsSelfUpdate(row.agent_version),
+    pendingUpgrade: parseJson<PendingUpgrade | null>(row.pending_upgrade_json, null),
     notes: row.notes,
     lastSeenAt: row.last_seen_at,
     status: computeDeviceStatus(row, nowMs),
@@ -455,6 +468,16 @@ function readBearer(c: Context<AppEnv>): string | null {
 async function readJson(c: Context<AppEnv>): Promise<unknown> {
   try {
     return await c.req.json();
+  } catch {
+    throw new HTTPException(400, { message: 'Invalid JSON body' });
+  }
+}
+
+async function readJsonOptional(c: Context<AppEnv>): Promise<unknown> {
+  const raw = await c.req.text();
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
   } catch {
     throw new HTTPException(400, { message: 'Invalid JSON body' });
   }
@@ -977,7 +1000,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
   // ---- System ----
 
   app.get('/api/v1/health', (c) =>
-    c.json({ ok: true, runtime, version: '0.2.1', now: nowIso() }),
+    c.json({ ok: true, runtime, version: TARMAC_VERSION, now: nowIso() }),
   );
 
   app.get('/api/v1/setup/status', async (c) => {
@@ -1338,12 +1361,16 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     let devicesOnline = 0;
     let devicesSleeping = 0;
     let devicesOffline = 0;
+    let outdatedDevices = 0;
     const nowMs = Date.now();
     for (const device of devices) {
       const status = computeDeviceStatus(device, nowMs);
       if (status === 'online') devicesOnline += 1;
       else if (status === 'sleeping') devicesSleeping += 1;
       else devicesOffline += 1;
+      if (isAgentOutdated(device.agent_version, TARMAC_VERSION)) {
+        outdatedDevices += 1;
+      }
     }
 
     const serviceCounts = await db.queryOne<{
@@ -1374,11 +1401,13 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     );
 
     return c.json({
+      coreVersion: TARMAC_VERSION,
       counts: {
         devicesTotal: devices.length,
         devicesOnline,
         devicesSleeping,
         devicesOffline,
+        outdatedDevices,
         servicesTotal: Number(serviceCounts?.total ?? 0),
         servicesHealthy: Number(serviceCounts?.healthy ?? 0),
         servicesUnhealthy: Number(serviceCounts?.unhealthy ?? 0),
@@ -1561,6 +1590,85 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return c.json({ ok: true });
   });
 
+  app.post('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const input = parseInput(RequestDeviceUpgradeSchema, await readJsonOptional(c));
+    const targetVersion = input.targetVersion?.trim() || TARMAC_VERSION;
+    if (input.downloadUrl) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.downloadUrl);
+      } catch {
+        throw new HTTPException(400, { message: 'Invalid downloadUrl' });
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new HTTPException(400, { message: 'downloadUrl must use http or https protocol' });
+      }
+    }
+
+    const pendingUpgrade: PendingUpgrade = {
+      targetVersion,
+      ...(input.downloadUrl ? { downloadUrl: input.downloadUrl } : {}),
+      requestedAt: nowIso(),
+      requestedBy: ctx.tokenName,
+      status: 'queued',
+      error: null,
+    };
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = ?, updated_at = ? WHERE id = ?', [
+      JSON.stringify(pendingUpgrade),
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+      detail: {
+        currentVersion: device.agent_version,
+        targetVersion,
+        supportsSelfUpdate: supportsSelfUpdate(device.agent_version),
+      },
+    });
+    const canSelfUpdate = supportsSelfUpdate(device.agent_version);
+    return c.json({
+      ok: true,
+      deviceId: device.id,
+      currentVersion: device.agent_version,
+      targetVersion,
+      supportsSelfUpdate: canSelfUpdate,
+      mode: canSelfUpdate ? 'heartbeat_queued' : 'cli_required',
+      pendingUpgrade,
+    });
+  });
+
+  app.delete('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = NULL, updated_at = ? WHERE id = ?', [
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade_cancel',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+    });
+    return c.json({ ok: true, deviceId: device.id });
+  });
+
   app.get('/api/v1/devices/:id/ports', async (c) => {
     const device = await getDeviceOr404(c.req.param('id'));
     ensureDeviceAccess(c, device);
@@ -1660,6 +1768,55 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     if (input.accessEndpoints !== undefined) {
       sets.push('access_endpoints_json = ?');
       values.push(JSON.stringify(input.accessEndpoints));
+    }
+    if (input.agentVersion !== undefined) {
+      sets.push('agent_version = ?');
+      values.push(input.agentVersion);
+    }
+
+    const effectiveVersion = input.agentVersion ?? device.agent_version;
+    const currentPending = parseJson<PendingUpgrade | null>(device.pending_upgrade_json, null);
+    let dispatchedUpgrade: PendingUpgrade | null = null;
+    if (currentPending) {
+      const targetReached =
+        effectiveVersion && effectiveVersion.trim().length > 0
+          ? currentPending.targetVersion.toLowerCase() !== 'latest'
+            ? compareSemver(effectiveVersion, currentPending.targetVersion) >= 0
+            : !isAgentOutdated(effectiveVersion, TARMAC_VERSION)
+          : false;
+
+      if (input.upgradeResult?.status === 'failed') {
+        const failedPending: PendingUpgrade = {
+          ...currentPending,
+          status: 'failed',
+          error: input.upgradeResult.error ?? 'Agent self-update failed',
+        };
+        sets.push('pending_upgrade_json = ?');
+        values.push(JSON.stringify(failedPending));
+      } else if (targetReached) {
+        sets.push('pending_upgrade_json = ?');
+        values.push(null);
+      } else if (
+        currentPending.status === 'in_progress' &&
+        nowMs - Date.parse(currentPending.requestedAt) > 10 * 60 * 1000
+      ) {
+        const timedOut: PendingUpgrade = {
+          ...currentPending,
+          status: 'failed',
+          error: 'Upgrade timed out waiting for upgraded agent heartbeat',
+        };
+        sets.push('pending_upgrade_json = ?');
+        values.push(JSON.stringify(timedOut));
+      } else if (currentPending.status === 'queued' && supportsSelfUpdate(effectiveVersion)) {
+        dispatchedUpgrade = currentPending;
+        const inProgress: PendingUpgrade = {
+          ...currentPending,
+          status: 'in_progress',
+          error: null,
+        };
+        sets.push('pending_upgrade_json = ?');
+        values.push(JSON.stringify(inProgress));
+      }
     }
 
     values.push(device.id);
@@ -1779,6 +1936,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       profile,
       heartbeatIntervalSeconds: HEARTBEAT_INTERVALS[profile] ?? 30,
       pendingCommands: [],
+      pendingUpgrade: dispatchedUpgrade,
       scheduledTasks: scheduledTasks.map((task) => ({
         id: task.id,
         name: task.name,
@@ -2106,6 +2264,85 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     return c.json({ ok: true });
   });
 
+  app.post('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const input = parseInput(RequestDeviceUpgradeSchema, await readJsonOptional(c));
+    const targetVersion = input.targetVersion?.trim() || TARMAC_VERSION;
+    if (input.downloadUrl) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.downloadUrl);
+      } catch {
+        throw new HTTPException(400, { message: 'Invalid downloadUrl' });
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new HTTPException(400, { message: 'downloadUrl must use http or https protocol' });
+      }
+    }
+
+    const pendingUpgrade: PendingUpgrade = {
+      targetVersion,
+      ...(input.downloadUrl ? { downloadUrl: input.downloadUrl } : {}),
+      requestedAt: nowIso(),
+      requestedBy: ctx.tokenName,
+      status: 'queued',
+      error: null,
+    };
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = ?, updated_at = ? WHERE id = ?', [
+      JSON.stringify(pendingUpgrade),
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+      detail: {
+        currentVersion: device.agent_version,
+        targetVersion,
+        supportsSelfUpdate: supportsSelfUpdate(device.agent_version),
+      },
+    });
+    const canSelfUpdate = supportsSelfUpdate(device.agent_version);
+    return c.json({
+      ok: true,
+      deviceId: device.id,
+      currentVersion: device.agent_version,
+      targetVersion,
+      supportsSelfUpdate: canSelfUpdate,
+      mode: canSelfUpdate ? 'heartbeat_queued' : 'cli_required',
+      pendingUpgrade,
+    });
+  });
+
+  app.delete('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = NULL, updated_at = ? WHERE id = ?', [
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade_cancel',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+    });
+    return c.json({ ok: true, deviceId: device.id });
+  });
+
   // ---- Tasks ----
 
   app.get('/api/v1/tasks', async (c) => {
@@ -2283,6 +2520,85 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       status: 'success',
     });
     return c.json({ ok: true });
+  });
+
+  app.post('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const input = parseInput(RequestDeviceUpgradeSchema, await readJsonOptional(c));
+    const targetVersion = input.targetVersion?.trim() || TARMAC_VERSION;
+    if (input.downloadUrl) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.downloadUrl);
+      } catch {
+        throw new HTTPException(400, { message: 'Invalid downloadUrl' });
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new HTTPException(400, { message: 'downloadUrl must use http or https protocol' });
+      }
+    }
+
+    const pendingUpgrade: PendingUpgrade = {
+      targetVersion,
+      ...(input.downloadUrl ? { downloadUrl: input.downloadUrl } : {}),
+      requestedAt: nowIso(),
+      requestedBy: ctx.tokenName,
+      status: 'queued',
+      error: null,
+    };
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = ?, updated_at = ? WHERE id = ?', [
+      JSON.stringify(pendingUpgrade),
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+      detail: {
+        currentVersion: device.agent_version,
+        targetVersion,
+        supportsSelfUpdate: supportsSelfUpdate(device.agent_version),
+      },
+    });
+    const canSelfUpdate = supportsSelfUpdate(device.agent_version);
+    return c.json({
+      ok: true,
+      deviceId: device.id,
+      currentVersion: device.agent_version,
+      targetVersion,
+      supportsSelfUpdate: canSelfUpdate,
+      mode: canSelfUpdate ? 'heartbeat_queued' : 'cli_required',
+      pendingUpgrade,
+    });
+  });
+
+  app.delete('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = NULL, updated_at = ? WHERE id = ?', [
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade_cancel',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+    });
+    return c.json({ ok: true, deviceId: device.id });
   });
 
   app.get('/api/v1/tasks/:id/runs', async (c) => {
@@ -2478,6 +2794,85 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       status: 'success',
     });
     return c.json({ ok: true });
+  });
+
+  app.post('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const input = parseInput(RequestDeviceUpgradeSchema, await readJsonOptional(c));
+    const targetVersion = input.targetVersion?.trim() || TARMAC_VERSION;
+    if (input.downloadUrl) {
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(input.downloadUrl);
+      } catch {
+        throw new HTTPException(400, { message: 'Invalid downloadUrl' });
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new HTTPException(400, { message: 'downloadUrl must use http or https protocol' });
+      }
+    }
+
+    const pendingUpgrade: PendingUpgrade = {
+      targetVersion,
+      ...(input.downloadUrl ? { downloadUrl: input.downloadUrl } : {}),
+      requestedAt: nowIso(),
+      requestedBy: ctx.tokenName,
+      status: 'queued',
+      error: null,
+    };
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = ?, updated_at = ? WHERE id = ?', [
+      JSON.stringify(pendingUpgrade),
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+      detail: {
+        currentVersion: device.agent_version,
+        targetVersion,
+        supportsSelfUpdate: supportsSelfUpdate(device.agent_version),
+      },
+    });
+    const canSelfUpdate = supportsSelfUpdate(device.agent_version);
+    return c.json({
+      ok: true,
+      deviceId: device.id,
+      currentVersion: device.agent_version,
+      targetVersion,
+      supportsSelfUpdate: canSelfUpdate,
+      mode: canSelfUpdate ? 'heartbeat_queued' : 'cli_required',
+      pendingUpgrade,
+    });
+  });
+
+  app.delete('/api/v1/devices/:id/upgrade', async (c) => {
+    const ctx = ensureAdmin(c);
+    const device = await getDeviceOr404(c.req.param('id'));
+    ensureDeviceAccess(c, device);
+    const ts = nowIso();
+    await db.run('UPDATE devices SET pending_upgrade_json = NULL, updated_at = ? WHERE id = ?', [
+      ts,
+      device.id,
+    ]);
+    await writeAudit(db, {
+      tokenId: ctx.tokenId,
+      tokenName: ctx.tokenName,
+      action: 'device.upgrade_cancel',
+      resourceType: 'device',
+      resourceId: device.id,
+      deviceId: device.id,
+      status: 'success',
+    });
+    return c.json({ ok: true, deviceId: device.id });
   });
 
   // ---- Tokens ----

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  TARMAC_VERSION,
   signTicket,
   type ReportTaskRunRequest,
   type TokenAction,
@@ -646,5 +647,57 @@ describe('TaskScheduler', () => {
     } finally {
       scheduler.stop();
     }
+  });
+});
+
+describe('agent self-update HTTP endpoint', () => {
+  test('exposes version on /health and restricts /self-update to admin ticket', async () => {
+    const calls: Array<{ targetVersion: string; downloadUrl?: string }> = [];
+    const customApp = createAgentApp({
+      deviceId: DEVICE_ID,
+      signingSecret: SIGNING_SECRET,
+      profile: 'standard',
+      port: 8788,
+      onSelfUpdate: async (req) => {
+        calls.push(req);
+        return {
+          ok: true,
+          scheduled: true,
+          targetPath: '/opt/tarmac-agent/tarmac-agent',
+          targetVersion: req.targetVersion,
+        };
+      },
+    });
+
+    const health = await customApp.request('http://localhost/health');
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({
+      ok: true,
+      version: TARMAC_VERSION,
+      supportsSelfUpdate: true,
+    });
+
+    const readTicket = await makeTicket('read');
+    const denied = await customApp.request('http://localhost/self-update', {
+      method: 'POST',
+      headers: {
+        'X-Tarmac-Ticket': readTicket,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetVersion: '0.2.2' }),
+    });
+    expect(denied.status).toBe(403);
+
+    const adminTicket = await makeTicket('admin');
+    const okRes = await customApp.request('http://localhost/self-update', {
+      method: 'POST',
+      headers: {
+        'X-Tarmac-Ticket': adminTicket,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetVersion: '0.2.3' }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(calls).toEqual([{ targetVersion: '0.2.3' }]);
   });
 });

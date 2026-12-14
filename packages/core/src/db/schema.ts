@@ -20,6 +20,8 @@ const SCHEMA_STATEMENTS: string[] = [
     capabilities_json TEXT NOT NULL DEFAULT '[]',
     metrics_json TEXT,
     ports_json TEXT NOT NULL DEFAULT '[]',
+    agent_version TEXT,
+    pending_upgrade_json TEXT,
     notes TEXT,
     last_seen_at TEXT,
     created_at TEXT NOT NULL,
@@ -199,5 +201,14 @@ const SCHEMA_STATEMENTS: string[] = [
 export async function createTables(db: SqlDriver): Promise<void> {
   for (const statement of SCHEMA_STATEMENTS) {
     await db.exec(statement);
+  }
+
+  const deviceCols = await db.query<{ name: string }>('PRAGMA table_info(devices)');
+  const colNames = new Set(deviceCols.map((col) => col.name));
+  if (!colNames.has('agent_version')) {
+    await db.exec('ALTER TABLE devices ADD COLUMN agent_version TEXT');
+  }
+  if (!colNames.has('pending_upgrade_json')) {
+    await db.exec('ALTER TABLE devices ADD COLUMN pending_upgrade_json TEXT');
   }
 }

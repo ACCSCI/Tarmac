@@ -1,6 +1,6 @@
 [package]
 name = "tarmac-desktop"
-version = "0.2.1"
+version = "0.2.2"
 description = "Tarmac native desktop GUI (system tray + fleet control plane)"
 edition = "2021"
 

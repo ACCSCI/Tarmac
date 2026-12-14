@@ -30,11 +30,11 @@ When a beginner asks how to set up or use Tarmac, **do not dump DevOps jargon**.
 
 ## 1. Tool Selection & Progressive Disclosure
 
-1. **MCP tools first (if configured)**: Call native `tarmac` MCP tools (`overview`, `devices_list`, `devices_inspect`, `devices_register`, `devices_update`, `devices_delete`, `ports_list`, `services_list`, `services_deploy`, `services_delete`, `services_action`, `services_logs`, `secrets_list`, `secrets_set`, `secrets_get`, `tasks_list`, `tasks_create`, `tasks_runs`, `tasks_run`, `fs_push`, `exec_command`, `alerts_list`, `alerts_test`, `alerts_settings_get`, `alerts_settings_set`) when available.
+1. **MCP tools first (if configured)**: Call native `tarmac` MCP tools (`overview`, `devices_list`, `devices_inspect`, `devices_register`, `devices_update`, `devices_delete`, `devices_upgrade`, `ports_list`, `services_list`, `services_deploy`, `services_delete`, `services_action`, `services_logs`, `secrets_list`, `secrets_set`, `secrets_get`, `tasks_list`, `tasks_create`, `tasks_runs`, `tasks_run`, `fs_push`, `exec_command`, `alerts_list`, `alerts_test`, `alerts_settings_get`, `alerts_settings_set`) when available.
 2. **CLI fallback (`tarmac ... --json`, or `TARMAC_OUTPUT=json`)**:
    - **Self-discovery in layers** (do not dump all flags at once): `tarmac --help` → `tarmac <group> --help` → `tarmac <group> <sub> --help` → `tarmac schema <group>.<sub> --json`.
    - **Device names work everywhere**: Pass either `gpu-workstation` or `dev_xxx` to `--device`, `devices inspect`, `services deploy|start|stop|logs`, `exec`, `fs push`, and `ssh`. Both `--flag value` and `--flag=value` are supported.
-   - **Low-token reads**: `devices list` returns compact summaries by default; drill down with `devices inspect <idOrName> --include gpus,disks --json` (or `--full`). `services logs` and `exec` bound output to 16 KB unless `--max-bytes` or `--full` is passed.
+   - **Low-token reads**: `devices list` returns compact summaries (`agentVersion`, `updateAvailable`, CPU/RAM/disk/GPU/counts) by default; drill down with `devices inspect <idOrName> --include gpus,disks --json` (or `--full`). `services logs` and `exec` bound output to 16 KB unless `--max-bytes` or `--full` is passed.
    - **Safe writes & errors**: Mutations support `--dry-run`. Store secrets via `--value-stdin` or `--from-env <VAR>` instead of plaintext CLI args. Errors return `{ ok: false, code, status?, error, hint? }` with semantic exit codes (`2`=usage/validation/auth, `3`=forbidden, `4`=not found, `5`=unreachable).
 
 ## 2. Workspaces & Profiles (Local + Cloud)
@@ -69,11 +69,12 @@ When a beginner asks how to set up or use Tarmac, **do not dump DevOps jargon**.
 
 ## 3. Standard Operational Workflow
 
-1. **Discover hosts, GPUs & ports before deploying**:
+1. **Discover hosts, versions, GPUs & ports before deploying**:
    ```bash
    tarmac devices list --json
    tarmac devices inspect <deviceId> --json
    tarmac ports list --device <deviceId> --json
+   tarmac devices upgrade <deviceId> --json   # when updateAvailable is true
    ```
 2. **Upload artifacts if needed**:
    ```bash
