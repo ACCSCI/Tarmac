@@ -188,6 +188,10 @@ export class TarmacClient {
     return this.request('PATCH', `/api/v1/devices/${encodeURIComponent(id)}`, body);
   }
 
+  deleteDevice(id: string): Promise<unknown> {
+    return this.request('DELETE', `/api/v1/devices/${encodeURIComponent(id)}`);
+  }
+
   listPorts(deviceId: string): Promise<unknown> {
     return this.request(
       'GET',
@@ -212,6 +216,10 @@ export class TarmacClient {
     );
   }
 
+  deleteService(id: string): Promise<unknown> {
+    return this.request('DELETE', `/api/v1/services/${encodeURIComponent(id)}`);
+  }
+
   suggestPort(deviceId: string): Promise<number> {
     return this.request<unknown>(
       'GET',
@@ -225,6 +233,14 @@ export class TarmacClient {
 
   testAlert(): Promise<unknown> {
     return this.request('POST', '/api/v1/alerts/test');
+  }
+
+  getAlertSettings(): Promise<unknown> {
+    return this.request('GET', '/api/v1/alerts/settings');
+  }
+
+  updateAlertSettings(body: { emailTo?: string | null; webhookUrl?: string | null }): Promise<unknown> {
+    return this.request('PUT', '/api/v1/alerts/settings', body);
   }
 
   listSecrets(scope?: string): Promise<unknown> {
@@ -523,4 +539,75 @@ export async function runTaskNow(
   const run = await client.runTask(taskId, report);
 
   return { taskId, task, result, run };
+}
+
+function unwrapDeviceRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.device && typeof record.device === 'object') {
+    return record.device as Record<string, unknown>;
+  }
+  if (typeof record.id === 'string') return record;
+  return undefined;
+}
+
+function unwrapDevicesList(value: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object');
+  }
+  if (value && typeof value === 'object') {
+    const devices = (value as Record<string, unknown>).devices;
+    if (Array.isArray(devices)) {
+      return devices.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object');
+    }
+  }
+  return [];
+}
+
+/** Resolve a device record by exact ID or device name (case-sensitive then case-insensitive). */
+export async function resolveDeviceRecord(
+  client: TarmacClient,
+  idOrName: string,
+): Promise<Record<string, unknown>> {
+  const target = idOrName.trim();
+  if (!target) {
+    throw new Error('Device ID or name must not be empty');
+  }
+
+  if (target.startsWith('dev_') && typeof client.inspectDevice === 'function') {
+    try {
+      const inspected = unwrapDeviceRecord(await client.inspectDevice(target));
+      if (inspected) return inspected;
+    } catch (error) {
+      if (!(error instanceof TarmacApiError) || error.status !== 404) {
+        throw error;
+      }
+    }
+  }
+
+  const rows = unwrapDevicesList(await client.listDevices());
+  const exact = rows.find((row) => row.id === target || row.name === target);
+  if (exact) return exact;
+
+  const lower = target.toLowerCase();
+  const ci = rows.find(
+    (row) => typeof row.name === 'string' && row.name.toLowerCase() === lower,
+  );
+  if (ci) return ci;
+
+  const knownNames = rows
+    .slice(0, 10)
+    .map((row) => (typeof row.name === 'string' ? row.name : String(row.id ?? '')))
+    .filter(Boolean);
+  const suffix = knownNames.length > 0 ? `. Known devices: ${knownNames.join(', ')}` : '';
+  throw new Error(`Device not found: "${target}"${suffix}`);
+}
+
+/** Resolve a device ID or name down to its canonical `dev_...` ID. */
+export async function resolveDeviceId(client: TarmacClient, idOrName: string): Promise<string> {
+  const device = await resolveDeviceRecord(client, idOrName);
+  if (typeof device.id !== 'string' || device.id.length === 0) {
+    throw new Error(`Resolved device is missing an id for "${idOrName}"`);
+  }
+  return device.id;
 }

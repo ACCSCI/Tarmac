@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -17,9 +17,16 @@ import {
   upsertProfile,
   writeConfig,
 } from './config.ts';
-import type { TarmacClient } from './client.ts';
+import { TarmacApiError, resolveDeviceId, type TarmacClient } from './client.ts';
+import {
+  classifyError,
+  formatDeviceInspect,
+  summarizeDevice,
+  truncateTextOutput,
+} from './disclosure.ts';
 import { handleMcpMessage } from './mcp.ts';
 import { getPromptCatalog, getPromptTopic, renderGuide } from './prompts.ts';
+import { getSchema, renderCommandHelp, renderTopLevelHelp } from './schema.ts';
 
 describe('parseArgs', () => {
   test('parses positionals, flags, and --json', () => {
@@ -569,7 +576,257 @@ describe('MCP message handler', () => {
       content: Array<{ type: string; text: string }>;
     };
     expect(result.isError).toBe(true);
-    expect(result.content[0]?.text).toBe('boom');
+    const parsedErr = JSON.parse(result.content[0]!.text) as { ok: boolean; code: string; error: string };
+    expect(parsedErr.ok).toBe(false);
+    expect(parsedErr.code).toBe('ERROR');
+    expect(parsedErr.error).toBe('boom');
+  });
+});
+
+describe('AI-first CLI progressive disclosure & ergonomics', () => {
+  test('parseArgs supports --flag=value, -h/--help, and TARMAC_OUTPUT=json', () => {
+    const eqParsed = parseArgs([
+      'services',
+      'deploy',
+      '--device=gpu-box',
+      '--cmd=python main.py --port=8188',
+      '--help',
+    ]);
+    expect(eqParsed.positionals).toEqual(['services', 'deploy']);
+    expect(eqParsed.flags.device).toBe('gpu-box');
+    expect(eqParsed.flags.cmd).toBe('python main.py --port=8188');
+    expect(eqParsed.help).toBe(true);
+
+    const shortHelp = parseArgs(['devices', '-h']);
+    expect(shortHelp.help).toBe(true);
+
+    const prev = process.env.TARMAC_OUTPUT;
+    try {
+      process.env.TARMAC_OUTPUT = 'json';
+      expect(parseArgs(['devices', 'list']).json).toBe(true);
+      expect(parseArgs(['devices', 'list', '--json', 'false']).json).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.TARMAC_OUTPUT;
+      else process.env.TARMAC_OUTPUT = prev;
+    }
+  });
+
+  test('summarizeDevice and formatDeviceInspect enforce progressive disclosure', () => {
+    const sample = {
+      id: 'dev_gpu_01',
+      name: 'gpu-box',
+      hostname: 'gpu-box.local',
+      status: 'online',
+      os: 'win32',
+      arch: 'x64',
+      profile: 'full',
+      directUrl: 'http://100.64.0.10:8788',
+      capabilities: [{ name: 'nvidia-smi', version: '566', available: true }],
+      metrics: {
+        cpuPercent: 22,
+        memoryPercent: 45,
+        hardware: { cpuModel: 'i5-12600KF', osPretty: 'Windows 11' },
+        disks: [{ mount: 'C:\\', usedPercent: 40, freeBytes: 300, totalBytes: 500 }],
+        gpus: [{ index: 0, name: 'RTX 4060 Ti', memoryFreeMb: 12000, memoryTotalMb: 16384, utilizationPercent: 18 }],
+      },
+      ports: Array.from({ length: 30 }, (_, idx) => ({ port: 8000 + idx, protocol: 'tcp' })),
+      serviceCount: 2,
+      lastSeenAt: '2026-12-14T00:00:00Z',
+    };
+
+    const summary = summarizeDevice(sample);
+    expect(summary.id).toBe('dev_gpu_01');
+    expect(summary.portCount).toBe(30);
+    expect(summary.ports).toBeUndefined();
+    expect(summary.capabilities).toBeUndefined();
+
+    const filtered = formatDeviceInspect(sample, { include: ['gpus', 'disks'] });
+    expect(filtered.gpus).toHaveLength(1);
+    expect(filtered.disks).toHaveLength(1);
+    expect(filtered.ports).toBeUndefined();
+    expect(filtered.capabilities).toBeUndefined();
+
+    const defaultInspect = formatDeviceInspect(sample);
+    expect((defaultInspect.ports as unknown[]).length).toBe(25);
+    expect(defaultInspect.portsTotal).toBe(30);
+    expect(defaultInspect.portsTruncated).toBe(true);
+    expect(String(defaultInspect.portsHint)).toContain('tarmac ports list');
+
+    const fullInspect = formatDeviceInspect(sample, { full: true });
+    expect((fullInspect.ports as unknown[]).length).toBe(30);
+    expect(fullInspect.portsTruncated).toBeUndefined();
+  });
+
+  test('truncateTextOutput bounds bytes cleanly in tail and head-tail modes', () => {
+    const big = 'A'.repeat(200) + 'MIDDLE' + 'Z'.repeat(200);
+    const tailRes = truncateTextOutput(big, 50, 'tail');
+    expect(tailRes.truncated).toBe(true);
+    expect(tailRes.text).toBe('Z'.repeat(50));
+
+    const headTailRes = truncateTextOutput(big, 120, 'head-tail');
+    expect(headTailRes.truncated).toBe(true);
+    expect(headTailRes.text.startsWith('AAAA')).toBe(true);
+    expect(headTailRes.text).toContain('[truncated ');
+    expect(headTailRes.text.endsWith('ZZZZ')).toBe(true);
+  });
+
+  test('classifyError produces structured codes, exit codes, and actionable hints', () => {
+    const authErr = classifyError(new TarmacApiError(401, 'Unauthorized'));
+    expect(authErr.code).toBe('AUTH_REQUIRED');
+    expect(authErr.exitCode).toBe(2);
+    expect(authErr.hint).toContain('tarmac auth login');
+
+    const notFound = classifyError(new TarmacApiError(404, 'Missing'));
+    expect(notFound.code).toBe('NOT_FOUND');
+    expect(notFound.exitCode).toBe(4);
+
+    const unreachable = classifyError(new TarmacApiError(0, 'Connection refused'));
+    expect(unreachable.code).toBe('UNREACHABLE');
+    expect(unreachable.exitCode).toBe(5);
+  });
+
+  test('schema and help render compact progressive layers', () => {
+    const topHelp = renderTopLevelHelp();
+    expect(topHelp.split('\n').length).toBeLessThan(35);
+    expect(topHelp).toContain('tarmac schema');
+
+    const deployHelp = renderCommandHelp('services', 'deploy');
+    expect(deployHelp).toContain('--port');
+    expect(deployHelp).toContain('--dry-run');
+
+    const indexSchema = getSchema() as { groups: Array<{ name: string }> };
+    expect(indexSchema.groups.some((g) => g.name === 'alerts')).toBe(true);
+
+    const subSchema = getSchema('services.deploy') as { subcommand: { name: string; flags: unknown[] } };
+    expect(subSchema.subcommand.name).toBe('deploy');
+    expect(subSchema.subcommand.flags.length).toBeGreaterThan(5);
+  });
+
+  test('resolveDeviceId accepts dev ID, exact name, and case-insensitive name', async () => {
+    const client = makeMockClient({
+      listDevices: async () => ({
+        devices: [
+          { id: 'dev_win_1', name: 'GPU-Box' },
+          { id: 'dev_lin_2', name: 'homelab' },
+        ],
+      }),
+    });
+
+    expect(await resolveDeviceId(client, 'GPU-Box')).toBe('dev_win_1');
+    expect(await resolveDeviceId(client, 'gpu-box')).toBe('dev_win_1');
+    expect(await resolveDeviceId(client, 'dev_lin_2')).toBe('dev_lin_2');
+    await expect(resolveDeviceId(client, 'missing-node')).rejects.toThrow('Known devices: GPU-Box, homelab');
+  });
+
+  test('expanded MCP tools support device name resolution, progressive disclosure, alert settings, and fs_push', async () => {
+    const calls: string[] = [];
+    const tmpDir = await mkdtemp(join(tmpdir(), 'tarmac-mcp-fs-'));
+    const localFile = join(tmpDir, 'hello.txt');
+    await writeFile(localFile, 'hello tarmac', 'utf8');
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ ok: true, remotePath: '/tmp/hello.txt', bytesWritten: 12 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as unknown as typeof fetch;
+
+    try {
+      const client = makeMockClient({
+        listDevices: async () => ({
+          devices: [
+            {
+              id: 'dev_1',
+              name: 'gpu-box',
+              status: 'online',
+              os: 'linux',
+              arch: 'x64',
+              profile: 'standard',
+              ports: [{ port: 80 }, { port: 443 }],
+              metrics: { cpuPercent: 10, memoryPercent: 20, disks: [], gpus: [] },
+            },
+          ],
+        }),
+        getAlertSettings: async () => ({ emailTo: 'ops@example.com', webhookUrl: '' }),
+        updateAlertSettings: async (body: unknown) => {
+          calls.push(`alert:${JSON.stringify(body)}`);
+          return { emailTo: 'new@example.com', webhookUrl: 'https://hooks.example.com/1' };
+        },
+        setSecret: async (body: unknown) => {
+          calls.push(`secret:${JSON.stringify(body)}`);
+          return { secret: { key: 'api/key', scope: 'global' } };
+        },
+        issueTicket: async (body: unknown) => {
+          calls.push(`ticket:${JSON.stringify(body)}`);
+          return { ticket: 'tkt_1', directUrl: 'http://127.0.0.1:8788' };
+        },
+      });
+
+      const listRes = await handleMcpMessage(
+        { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'devices_list', arguments: {} } },
+        client,
+      );
+      const listPayload = JSON.parse(
+        ((listRes?.result as { content: Array<{ text: string }> }).content[0]!).text,
+      ) as { devices: Array<Record<string, unknown>>; disclosure?: string };
+      expect(listPayload.disclosure).toContain('Summary view');
+      expect(listPayload.devices[0]?.portCount).toBe(2);
+      expect(listPayload.devices[0]?.ports).toBeUndefined();
+
+      const inspectRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: { name: 'devices_inspect', arguments: { deviceId: 'gpu-box', include: ['ports'] } },
+        },
+        client,
+      );
+      const inspectPayload = JSON.parse(
+        ((inspectRes?.result as { content: Array<{ text: string }> }).content[0]!).text,
+      ) as { device: { id: string; ports: unknown[] } };
+      expect(inspectPayload.device.id).toBe('dev_1');
+      expect(inspectPayload.device.ports).toHaveLength(2);
+
+      await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 12,
+          method: 'tools/call',
+          params: {
+            name: 'alerts_settings_set',
+            arguments: { emailTo: 'new@example.com', webhookUrl: 'https://hooks.example.com/1' },
+          },
+        },
+        client,
+      );
+      expect(calls.some((c) => c.startsWith('alert:'))).toBe(true);
+
+      await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 13,
+          method: 'tools/call',
+          params: { name: 'secrets_set', arguments: { key: 'api/key', value: 'v123', deviceId: 'gpu-box' } },
+        },
+        client,
+      );
+      expect(calls.some((c) => c.includes('"deviceId":"dev_1"'))).toBe(true);
+
+      const pushRes = await handleMcpMessage(
+        {
+          jsonrpc: '2.0',
+          id: 14,
+          method: 'tools/call',
+          params: { name: 'fs_push', arguments: { deviceId: 'gpu-box', localPath: localFile, remotePath: '/tmp/hello.txt' } },
+        },
+        client,
+      );
+      expect((pushRes?.result as { isError?: boolean }).isError).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

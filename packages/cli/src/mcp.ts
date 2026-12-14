@@ -1,17 +1,34 @@
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import {
   AgentDeployServiceRequestSchema,
+  CreateServiceRequestSchema,
+  CreateTaskRequestSchema,
+  RegisterDeviceRequestSchema,
+  UpdateDeviceRequestSchema,
+  UpsertSecretRequestSchema,
   type ServiceRunner,
+  type UpdateServiceRequest,
 } from '@tarmac/shared';
 import {
   TarmacClient,
   directDeployService,
   directExec,
+  directFsPush,
   directServiceAction,
   directServiceLogs,
+  resolveDeviceId,
+  resolveDeviceRecord,
   runTaskNow,
 } from './client.ts';
 import { resolveConfig } from './config.ts';
+import {
+  DEFAULT_MAX_OUTPUT_BYTES,
+  classifyError,
+  formatDeviceInspect,
+  summarizeDevice,
+  truncateTextOutput,
+} from './disclosure.ts';
 
 const PROTOCOL_VERSION = '2024-11-05';
 const SERVER_INFO = { name: 'tarmac-mcp', version: '0.2.1' };
@@ -44,31 +61,82 @@ export const TOOLS: McpTool[] = [
   },
   {
     name: 'devices_list',
-    description: 'List all devices registered with Tarmac.',
-    inputSchema: objectSchema({}),
+    description:
+      'List registered devices. Returns compact summaries by default (CPU/RAM/primary disk/GPU/counts); pass full=true or call devices_inspect for full ports and telemetry.',
+    inputSchema: objectSchema({
+      full: { type: 'boolean', description: 'Return full uncondensed device payloads (default false)' },
+    }),
   },
   {
     name: 'devices_inspect',
-    description: 'Inspect a device: metrics, runtime capabilities, ports and access endpoints.',
-    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Device id' } }, ['deviceId']),
+    description:
+      'Inspect a device by ID or name. Supports include filter for progressive disclosure and full=true for >25 ports.',
+    inputSchema: objectSchema(
+      {
+        deviceId: { type: 'string', description: 'Device ID or name' },
+        include: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional sections to include (hardware, metrics, disks, gpus, ports, capabilities, endpoints, notes)',
+        },
+        full: { type: 'boolean', description: 'Include all ports without summary cap' },
+      },
+      ['deviceId'],
+    ),
+  },
+  {
+    name: 'devices_register',
+    description: 'Register a new Linux/Windows/macOS device and return its agent credentials.',
+    inputSchema: objectSchema(
+      {
+        name: { type: 'string', description: 'Unique device name' },
+        os: { type: 'string', description: 'OS identifier (linux, win32, darwin)' },
+        profile: { type: 'string', enum: ['eco', 'standard', 'full'], description: 'Telemetry profile tier' },
+        sleepPolicy: { type: 'string', enum: ['always_on', 'allow_sleep'], description: 'Sleep policy' },
+        directUrl: { type: 'string', description: 'Agent URL (e.g. http://100.x.y.z:8788)' },
+      },
+      ['name'],
+    ),
+  },
+  {
+    name: 'devices_update',
+    description: 'Update telemetry profile, offline alert toggle, or direct URL on a device.',
+    inputSchema: objectSchema(
+      {
+        deviceId: { type: 'string', description: 'Device ID or name' },
+        profile: { type: 'string', enum: ['eco', 'standard', 'full'], description: 'Telemetry profile tier' },
+        offlineAlert: { type: 'boolean', description: 'Enable/disable offline email/webhook alerts' },
+        sleepPolicy: { type: 'string', enum: ['always_on', 'allow_sleep'], description: 'Sleep policy' },
+        directUrl: { type: 'string', description: 'Agent direct URL' },
+      },
+      ['deviceId'],
+    ),
+  },
+  {
+    name: 'devices_delete',
+    description: 'Delete a registered device from the control plane.',
+    inputSchema: objectSchema(
+      { deviceId: { type: 'string', description: 'Device ID or name' } },
+      ['deviceId'],
+    ),
   },
   {
     name: 'ports_list',
-    description: 'List listening ports reported by a device.',
-    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Device id' } }, ['deviceId']),
+    description: 'List all listening ports reported by a device (accepts device ID or name).',
+    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Device ID or name' } }, ['deviceId']),
   },
   {
     name: 'services_list',
-    description: 'List managed services, optionally filtered by device.',
-    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Optional device id' } }),
+    description: 'List managed services, optionally filtered by device ID or name.',
+    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Optional device ID or name' } }),
   },
   {
     name: 'services_deploy',
     description:
-      'Deploy or update a service on a device. Secret refs are injected into the process environment.',
+      'Register/update a service in Core and deploy it directly to a device (ID or name). Injects secretRefs into the runtime env.',
     inputSchema: objectSchema(
       {
-        deviceId: { type: 'string', description: 'Target device id' },
+        deviceId: { type: 'string', description: 'Target device ID or name' },
         name: { type: 'string', description: 'Service name' },
         runner: {
           type: 'string',
@@ -80,6 +148,7 @@ export const TOOLS: McpTool[] = [
         unitName: { type: 'string', description: 'Systemd / Windows service / docker unit name' },
         composeFile: { type: 'string', description: 'Docker compose file path' },
         ports: { type: 'array', items: { type: 'number' }, description: 'Ports to expose' },
+        autoPort: { type: 'boolean', description: 'Automatically allocate a free port on the device when ports is omitted' },
         secretRefs: {
           type: 'array',
           items: { type: 'string' },
@@ -94,11 +163,19 @@ export const TOOLS: McpTool[] = [
     ),
   },
   {
+    name: 'services_delete',
+    description: 'Delete a managed service record from the control plane.',
+    inputSchema: objectSchema(
+      { serviceId: { type: 'string', description: 'Service ID' } },
+      ['serviceId'],
+    ),
+  },
+  {
     name: 'services_action',
-    description: 'Start, stop or restart a managed service.',
+    description: 'Start, stop or restart a managed service on a device (ID or name).',
     inputSchema: objectSchema(
       {
-        deviceId: { type: 'string', description: 'Device id' },
+        deviceId: { type: 'string', description: 'Device ID or name' },
         serviceName: { type: 'string', description: 'Service name' },
         action: { type: 'string', enum: ['start', 'stop', 'restart'], description: 'Action' },
       },
@@ -107,12 +184,13 @@ export const TOOLS: McpTool[] = [
   },
   {
     name: 'services_logs',
-    description: 'Fetch the most recent log lines for a managed service.',
+    description: 'Fetch bounded recent log lines for a managed service (default 16KB tail cap; pass maxBytes=0 for unlimited).',
     inputSchema: objectSchema(
       {
-        deviceId: { type: 'string', description: 'Device id' },
+        deviceId: { type: 'string', description: 'Device ID or name' },
         serviceName: { type: 'string', description: 'Service name' },
         tail: { type: 'number', description: 'Number of lines (default 200)' },
+        maxBytes: { type: 'number', description: 'Max UTF-8 bytes returned (default 16384; 0 disables truncation)' },
       },
       ['deviceId', 'serviceName'],
     ),
@@ -123,14 +201,57 @@ export const TOOLS: McpTool[] = [
     inputSchema: objectSchema({ scope: { type: 'string', description: 'Optional scope prefix' } }),
   },
   {
+    name: 'secrets_set',
+    description: 'Store or update an AES-256-GCM encrypted secret in Vault.',
+    inputSchema: objectSchema(
+      {
+        key: { type: 'string', description: 'Secret key (e.g. prod/api_key)' },
+        value: { type: 'string', description: 'Secret value' },
+        scope: { type: 'string', description: 'Access scope (default global)' },
+        deviceId: { type: 'string', description: 'Optional device ID or name' },
+        description: { type: 'string', description: 'Optional description' },
+      },
+      ['key', 'value'],
+    ),
+  },
+  {
     name: 'secrets_get',
     description: 'Read a decrypted secret value (requires a token with read access).',
     inputSchema: objectSchema({ key: { type: 'string', description: 'Secret key' } }, ['key']),
   },
   {
     name: 'tasks_list',
-    description: 'List automation tasks, optionally filtered by device.',
-    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Optional device id' } }),
+    description: 'List automation tasks, optionally filtered by device ID or name.',
+    inputSchema: objectSchema({ deviceId: { type: 'string', description: 'Optional device ID or name' } }),
+  },
+  {
+    name: 'tasks_create',
+    description: 'Create a manual or Cron automation task on a device (ID or name).',
+    inputSchema: objectSchema(
+      {
+        deviceId: { type: 'string', description: 'Device ID or name' },
+        name: { type: 'string', description: 'Task name' },
+        command: { type: 'string', description: 'Command to run' },
+        cwd: { type: 'string', description: 'Working directory' },
+        scheduleCron: { type: 'string', description: '5-field cron schedule (omit for manual only)' },
+        secretRefs: { type: 'array', items: { type: 'string' }, description: 'Secret keys/scopes to inject' },
+        timeoutSeconds: { type: 'number', description: 'Timeout seconds (default 120)' },
+        enabled: { type: 'boolean', description: 'Enable task (default true)' },
+        alertOnFailure: { type: 'boolean', description: 'Alert when execution fails (default true)' },
+      },
+      ['deviceId', 'name', 'command'],
+    ),
+  },
+  {
+    name: 'tasks_runs',
+    description: 'List execution history for an automation task.',
+    inputSchema: objectSchema(
+      {
+        taskId: { type: 'string', description: 'Task id' },
+        limit: { type: 'number', description: 'Max runs (default 20)' },
+      },
+      ['taskId'],
+    ),
   },
   {
     name: 'tasks_run',
@@ -138,14 +259,27 @@ export const TOOLS: McpTool[] = [
     inputSchema: objectSchema({ taskId: { type: 'string', description: 'Task id' } }, ['taskId']),
   },
   {
-    name: 'exec_command',
-    description: 'Execute a shell command on a device with optional secret injection.',
+    name: 'fs_push',
+    description: 'Push a local file directly to a device Agent (ID or name).',
     inputSchema: objectSchema(
       {
-        deviceId: { type: 'string', description: 'Target device id' },
+        deviceId: { type: 'string', description: 'Target device ID or name' },
+        localPath: { type: 'string', description: 'Local file path to read and push' },
+        remotePath: { type: 'string', description: 'Destination path on remote device' },
+      },
+      ['deviceId', 'localPath', 'remotePath'],
+    ),
+  },
+  {
+    name: 'exec_command',
+    description: 'Execute a shell command on a device (ID or name) with optional secret injection.',
+    inputSchema: objectSchema(
+      {
+        deviceId: { type: 'string', description: 'Target device ID or name' },
         command: { type: 'string', description: 'Command to run' },
         cwd: { type: 'string', description: 'Working directory' },
         timeoutSeconds: { type: 'number', description: 'Timeout in seconds (default 60)' },
+        maxBytes: { type: 'number', description: 'Max stdout/stderr bytes (default 16384; 0 disables truncation)' },
         secretRefs: {
           type: 'array',
           items: { type: 'string' },
@@ -159,6 +293,24 @@ export const TOOLS: McpTool[] = [
     name: 'alerts_list',
     description: 'List recent alert events.',
     inputSchema: objectSchema({ limit: { type: 'number', description: 'Max events (default 30)' } }),
+  },
+  {
+    name: 'alerts_test',
+    description: 'Trigger and record a test alert through the configured email/webhook channels.',
+    inputSchema: objectSchema({}),
+  },
+  {
+    name: 'alerts_settings_get',
+    description: 'Get active alert recipient email(s) and Webhook notification settings.',
+    inputSchema: objectSchema({}),
+  },
+  {
+    name: 'alerts_settings_set',
+    description: 'Configure alert recipient email(s) and optional Webhook URL online (empty string clears override).',
+    inputSchema: objectSchema({
+      emailTo: { type: ['string', 'null'], description: 'Comma-separated email recipients, or null/"" to clear override' },
+      webhookUrl: { type: ['string', 'null'], description: 'Webhook URL (http/https), or null/"" to clear override' },
+    }),
   },
 ];
 
@@ -220,12 +372,11 @@ function optionalNumberArray(args: Args, key: string): number[] | undefined {
   const value = args[key];
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) throw new Error(`Invalid number array argument: ${key}`);
-  return value
-    .map((entry) => {
-      const parsed = typeof entry === 'number' ? entry : Number(entry);
-      if (!Number.isFinite(parsed)) throw new Error(`Invalid number in argument: ${key}`);
-      return parsed;
-    });
+  return value.map((entry) => {
+    const parsed = typeof entry === 'number' ? entry : Number(entry);
+    if (!Number.isFinite(parsed)) throw new Error(`Invalid number in argument: ${key}`);
+    return parsed;
+  });
 }
 
 function optionalStringRecord(args: Args, key: string): Record<string, string> | undefined {
@@ -269,9 +420,27 @@ function extractServiceId(value: unknown): string | undefined {
   return undefined;
 }
 
+function unwrapArray(value: unknown, key: string): Array<Record<string, unknown>> {
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object');
+  }
+  if (value && typeof value === 'object') {
+    const nested = (value as Record<string, unknown>)[key];
+    if (Array.isArray(nested)) {
+      return nested.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object');
+    }
+  }
+  return [];
+}
+
 async function issueDirectTicket(
   client: TarmacClient,
-  body: { deviceId: string; action: 'read' | 'deploy' | 'exec' | 'restart' | 'task'; secretRefs: string[]; ttlSeconds: number },
+  body: {
+    deviceId: string;
+    action: 'read' | 'deploy' | 'exec' | 'restart' | 'task' | 'fs';
+    secretRefs: string[];
+    ttlSeconds: number;
+  },
 ): Promise<{ ticket: string; directUrl: string; injectedEnv: Record<string, string> }> {
   const ticket = await client.issueTicket(body);
   if (!ticket || typeof ticket.ticket !== 'string' || typeof ticket.directUrl !== 'string') {
@@ -285,19 +454,55 @@ async function issueDirectTicket(
 }
 
 async function deployService(args: Args, client: TarmacClient): Promise<unknown> {
-  const deviceId = requireString(args, 'deviceId');
+  const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
   const name = requireString(args, 'name');
   const runner = parseRunner(optionalString(args, 'runner'));
   const command = optionalString(args, 'command');
   const cwd = optionalString(args, 'cwd');
   const unitName = optionalString(args, 'unitName');
   const composeFile = optionalString(args, 'composeFile');
-  const ports = optionalNumberArray(args, 'ports') ?? [];
+  let ports = optionalNumberArray(args, 'ports') ?? [];
+  const autoPort = optionalBoolean(args, 'autoPort') ?? false;
+  if (autoPort && ports.length === 0) {
+    ports = [await client.suggestPort(deviceId)];
+  }
   const secretRefs = optionalStringArray(args, 'secretRefs') ?? [];
   const env = optionalStringRecord(args, 'env') ?? {};
   const autoRecover = optionalBoolean(args, 'autoRecover') ?? true;
   const maxRestarts = optionalInteger(args, 'maxRestarts', 5) ?? 5;
   const alertOnDown = optionalBoolean(args, 'alertOnDown') ?? true;
+
+  const createBody = CreateServiceRequestSchema.parse({
+    deviceId,
+    name,
+    runner,
+    ...(command ? { command } : {}),
+    ...(cwd ? { cwd } : {}),
+    ...(unitName ? { unitName } : {}),
+    ...(composeFile ? { composeFile } : {}),
+    ports,
+    secretRefs,
+    autoRecover,
+    maxRestarts,
+    alertOnDown,
+  });
+
+  // Sync registration in Core when listServices / createService are supported
+  let registeredId: string | undefined;
+  if (typeof client.listServices === 'function' && typeof client.createService === 'function') {
+    const existingRows = unwrapArray(await client.listServices(deviceId), 'services');
+    const existing = existingRows.find((row) => row.name === name);
+    const existingId = existing && typeof existing.id === 'string' ? existing.id : undefined;
+    if (existingId && typeof client.updateService === 'function') {
+      const updateBody = { ...createBody } as Record<string, unknown>;
+      delete updateBody.deviceId;
+      const updated = await client.updateService(existingId, updateBody as UpdateServiceRequest);
+      registeredId = extractServiceId(updated) ?? existingId;
+    } else if (!existingId) {
+      const created = await client.createService(createBody);
+      registeredId = extractServiceId(created);
+    }
+  }
 
   const ticket = await issueDirectTicket(client, {
     deviceId,
@@ -307,6 +512,7 @@ async function deployService(args: Args, client: TarmacClient): Promise<unknown>
   });
 
   const request = AgentDeployServiceRequestSchema.parse({
+    ...(registeredId ? { id: registeredId } : {}),
     name,
     runner,
     ...(command ? { command } : {}),
@@ -324,7 +530,7 @@ async function deployService(args: Args, client: TarmacClient): Promise<unknown>
 }
 
 async function serviceAction(args: Args, client: TarmacClient): Promise<unknown> {
-  const deviceId = requireString(args, 'deviceId');
+  const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
   const serviceName = requireString(args, 'serviceName');
   const action = requireString(args, 'action');
   if (action !== 'start' && action !== 'stop' && action !== 'restart') {
@@ -341,9 +547,10 @@ async function serviceAction(args: Args, client: TarmacClient): Promise<unknown>
 }
 
 async function serviceLogs(args: Args, client: TarmacClient): Promise<unknown> {
-  const deviceId = requireString(args, 'deviceId');
+  const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
   const serviceName = requireString(args, 'serviceName');
   const tail = optionalInteger(args, 'tail', 200) ?? 200;
+  const maxBytes = optionalInteger(args, 'maxBytes', DEFAULT_MAX_OUTPUT_BYTES) ?? DEFAULT_MAX_OUTPUT_BYTES;
 
   const ticket = await issueDirectTicket(client, {
     deviceId,
@@ -351,17 +558,26 @@ async function serviceLogs(args: Args, client: TarmacClient): Promise<unknown> {
     secretRefs: [],
     ttlSeconds: 60,
   });
-  return directServiceLogs(ticket.directUrl, ticket.ticket, serviceName, tail);
+  const result = await directServiceLogs(ticket.directUrl, ticket.ticket, serviceName, tail);
+  const bounded = truncateTextOutput(result.text, maxBytes, 'tail');
+  return {
+    name: result.name,
+    lines: bounded.truncated ? bounded.text.split(/\r?\n/) : result.lines,
+    text: bounded.text,
+    truncated: bounded.truncated,
+    totalBytes: bounded.totalBytes,
+  };
 }
 
 async function execCommand(args: Args, client: TarmacClient): Promise<unknown> {
-  const deviceId = requireString(args, 'deviceId');
+  const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
   const command = requireString(args, 'command');
   const cwd = optionalString(args, 'cwd');
   const timeoutSeconds = Math.max(
     1,
     Math.min(600, optionalInteger(args, 'timeoutSeconds', 60) ?? 60),
   );
+  const maxBytes = optionalInteger(args, 'maxBytes', DEFAULT_MAX_OUTPUT_BYTES) ?? DEFAULT_MAX_OUTPUT_BYTES;
   const secretRefs = optionalStringArray(args, 'secretRefs') ?? [];
 
   const ticket = await issueDirectTicket(client, {
@@ -370,46 +586,163 @@ async function execCommand(args: Args, client: TarmacClient): Promise<unknown> {
     secretRefs,
     ttlSeconds: Math.min(300, Math.max(10, timeoutSeconds + 15)),
   });
-  return directExec(ticket.directUrl, ticket.ticket, {
+  const result = await directExec(ticket.directUrl, ticket.ticket, {
     command,
     ...(cwd ? { cwd } : {}),
     timeoutSeconds,
     env: ticket.injectedEnv,
   });
+  const outBounded = truncateTextOutput(result.stdout ?? '', maxBytes, 'head-tail');
+  const errBounded = truncateTextOutput(result.stderr ?? '', maxBytes, 'head-tail');
+  return {
+    exitCode: result.exitCode,
+    durationMs: result.durationMs,
+    stdout: outBounded.text,
+    stderr: errBounded.text,
+    truncated: outBounded.truncated || errBounded.truncated,
+    stdoutTotalBytes: outBounded.totalBytes,
+    stderrTotalBytes: errBounded.totalBytes,
+  };
 }
 
 async function callTool(name: string, args: Args, client: TarmacClient): Promise<unknown> {
   switch (name) {
     case 'overview':
       return client.overview();
-    case 'devices_list':
-      return client.listDevices();
-    case 'devices_inspect':
-      return client.inspectDevice(requireString(args, 'deviceId'));
-    case 'ports_list':
-      return client.listPorts(requireString(args, 'deviceId'));
-    case 'services_list':
-      return client.listServices(optionalString(args, 'deviceId'));
+    case 'devices_list': {
+      const full = optionalBoolean(args, 'full') ?? false;
+      const rows = unwrapArray(await client.listDevices(), 'devices');
+      if (full) return { devices: rows };
+      return {
+        devices: rows.map(summarizeDevice),
+        disclosure: 'Summary view returned. Call devices_inspect(deviceId) or pass full=true for complete ports and telemetry.',
+      };
+    }
+    case 'devices_inspect': {
+      const full = optionalBoolean(args, 'full') ?? false;
+      const include = optionalStringArray(args, 'include');
+      const device = await resolveDeviceRecord(client, requireString(args, 'deviceId'));
+      return { device: formatDeviceInspect(device, { full, include }) };
+    }
+    case 'devices_register': {
+      const body = RegisterDeviceRequestSchema.parse({
+        name: requireString(args, 'name'),
+        os: optionalString(args, 'os') ?? 'linux',
+        profile: optionalString(args, 'profile') ?? 'standard',
+        sleepPolicy: optionalString(args, 'sleepPolicy') ?? 'always_on',
+        ...(optionalString(args, 'directUrl') ? { directUrl: optionalString(args, 'directUrl') } : {}),
+      });
+      return client.registerDevice(body);
+    }
+    case 'devices_update': {
+      const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
+      const patch = UpdateDeviceRequestSchema.parse({
+        ...(optionalString(args, 'profile') ? { profile: optionalString(args, 'profile') } : {}),
+        ...(optionalBoolean(args, 'offlineAlert') !== undefined ? { offlineAlert: optionalBoolean(args, 'offlineAlert') } : {}),
+        ...(optionalString(args, 'sleepPolicy') ? { sleepPolicy: optionalString(args, 'sleepPolicy') } : {}),
+        ...(optionalString(args, 'directUrl') ? { directUrl: optionalString(args, 'directUrl') } : {}),
+      });
+      return client.updateDevice(deviceId, patch);
+    }
+    case 'devices_delete': {
+      const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
+      return client.deleteDevice(deviceId);
+    }
+    case 'ports_list': {
+      const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
+      return client.listPorts(deviceId);
+    }
+    case 'services_list': {
+      const rawDevice = optionalString(args, 'deviceId');
+      const deviceId = rawDevice ? await resolveDeviceId(client, rawDevice) : undefined;
+      return client.listServices(deviceId);
+    }
     case 'services_deploy':
       return deployService(args, client);
+    case 'services_delete':
+      return client.deleteService(requireString(args, 'serviceId'));
     case 'services_action':
       return serviceAction(args, client);
     case 'services_logs':
       return serviceLogs(args, client);
     case 'secrets_list':
       return client.listSecrets(optionalString(args, 'scope'));
+    case 'secrets_set': {
+      const rawDevice = optionalString(args, 'deviceId');
+      const deviceId = rawDevice ? await resolveDeviceId(client, rawDevice) : undefined;
+      const body = UpsertSecretRequestSchema.parse({
+        key: requireString(args, 'key'),
+        value: requireString(args, 'value'),
+        scope: optionalString(args, 'scope') ?? 'global',
+        ...(deviceId ? { deviceId } : {}),
+        ...(optionalString(args, 'description') ? { description: optionalString(args, 'description') } : {}),
+      });
+      return client.setSecret(body);
+    }
     case 'secrets_get':
       return client.getSecret(requireString(args, 'key'));
-    case 'tasks_list':
-      return client.listTasks(optionalString(args, 'deviceId'));
+    case 'tasks_list': {
+      const rawDevice = optionalString(args, 'deviceId');
+      const deviceId = rawDevice ? await resolveDeviceId(client, rawDevice) : undefined;
+      return client.listTasks(deviceId);
+    }
+    case 'tasks_create': {
+      const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
+      const body = CreateTaskRequestSchema.parse({
+        deviceId,
+        name: requireString(args, 'name'),
+        command: requireString(args, 'command'),
+        ...(optionalString(args, 'cwd') ? { cwd: optionalString(args, 'cwd') } : {}),
+        ...(optionalString(args, 'scheduleCron') ? { scheduleCron: optionalString(args, 'scheduleCron') } : {}),
+        ...(optionalStringArray(args, 'secretRefs') ? { secretRefs: optionalStringArray(args, 'secretRefs') } : {}),
+        ...(optionalInteger(args, 'timeoutSeconds') !== undefined ? { timeoutSeconds: optionalInteger(args, 'timeoutSeconds') } : {}),
+        ...(optionalBoolean(args, 'enabled') !== undefined ? { enabled: optionalBoolean(args, 'enabled') } : {}),
+        ...(optionalBoolean(args, 'alertOnFailure') !== undefined ? { alertOnFailure: optionalBoolean(args, 'alertOnFailure') } : {}),
+      });
+      return client.createTask(body);
+    }
+    case 'tasks_runs':
+      return client.listTaskRuns(requireString(args, 'taskId'), optionalInteger(args, 'limit', 20) ?? 20);
     case 'tasks_run': {
       const outcome = await runTaskNow(client, requireString(args, 'taskId'));
       return { taskId: outcome.taskId, result: outcome.result, run: outcome.run };
+    }
+    case 'fs_push': {
+      const deviceId = await resolveDeviceId(client, requireString(args, 'deviceId'));
+      const localPath = requireString(args, 'localPath');
+      const remotePath = requireString(args, 'remotePath');
+      const content = await readFile(localPath);
+      const ticket = await issueDirectTicket(client, {
+        deviceId,
+        action: 'fs',
+        secretRefs: [],
+        ttlSeconds: 120,
+      });
+      return directFsPush(ticket.directUrl, ticket.ticket, {
+        remotePath,
+        contentBase64: content.toString('base64'),
+      });
     }
     case 'exec_command':
       return execCommand(args, client);
     case 'alerts_list':
       return client.listAlerts(optionalInteger(args, 'limit', 30) ?? 30);
+    case 'alerts_test':
+      return client.testAlert();
+    case 'alerts_settings_get':
+      return client.getAlertSettings();
+    case 'alerts_settings_set': {
+      const payload: { emailTo?: string | null; webhookUrl?: string | null } = {};
+      if ('emailTo' in args) {
+        const val = typeof args.emailTo === 'string' ? args.emailTo.trim() : '';
+        payload.emailTo = val || null;
+      }
+      if ('webhookUrl' in args) {
+        const val = typeof args.webhookUrl === 'string' ? args.webhookUrl.trim() : '';
+        payload.webhookUrl = val || null;
+      }
+      return client.updateAlertSettings(payload);
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -426,7 +759,7 @@ function rpcError(
 /**
  * Pure JSON-RPC 2.0 frame handler for the thin MCP server. Returns the response
  * envelope, or `null` for notifications. All errors are surfaced as JSON-RPC
- * errors (or MCP tool errors for `tools/call`).
+ * errors (or structured MCP tool errors for `tools/call`).
  */
 export async function handleMcpMessage(
   message: unknown,
@@ -486,12 +819,23 @@ export async function handleMcpMessage(
             ],
           };
         } catch (error) {
+          const classified = classifyError(error);
           result = {
             isError: true,
             content: [
               {
                 type: 'text',
-                text: error instanceof Error ? error.message : String(error),
+                text: JSON.stringify(
+                  {
+                    ok: false,
+                    code: classified.code,
+                    ...(classified.status !== undefined ? { status: classified.status } : {}),
+                    error: classified.error,
+                    ...(classified.hint ? { hint: classified.hint } : {}),
+                  },
+                  null,
+                  2,
+                ),
               },
             ],
           };

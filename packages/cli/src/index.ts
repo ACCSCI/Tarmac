@@ -9,6 +9,7 @@ import {
   RegisterDeviceRequestSchema,
   TokenScopeSchema,
   UpdateDeviceRequestSchema,
+  UpdateServiceRequestSchema,
   UpdateTaskRequestSchema,
   UpsertSecretRequestSchema,
   type HealthCheckConfig,
@@ -34,10 +35,20 @@ import {
   directFsPush,
   directServiceAction,
   directServiceLogs,
+  resolveDeviceId,
+  resolveDeviceRecord,
   runTaskNow,
 } from './client.ts';
+import {
+  DEFAULT_MAX_OUTPUT_BYTES,
+  classifyError,
+  formatDeviceInspect,
+  summarizeDevice,
+  truncateTextOutput,
+} from './disclosure.ts';
 import { serveMcp } from './mcp.ts';
 import { getPromptCatalog, getPromptTopic, normalizeLang, renderGuide } from './prompts.ts';
+import { getSchema, renderCommandHelp, renderTopLevelHelp } from './schema.ts';
 
 export const CLI_VERSION = '0.2.1';
 
@@ -46,6 +57,7 @@ export interface ParsedArgs {
   flags: Record<string, string | boolean>;
   command: string[];
   json: boolean;
+  help: boolean;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -60,26 +72,42 @@ export function parseArgs(argv: string[]): ParsedArgs {
       command = argv.slice(i + 1);
       break;
     }
+    if (arg === '-h') {
+      flags.help = true;
+      continue;
+    }
     if (arg.startsWith('--')) {
-      const key = arg.slice(2);
-      if (!key) continue;
+      const rawKey = arg.slice(2);
+      if (!rawKey) continue;
+      const eqIdx = rawKey.indexOf('=');
+      if (eqIdx > 0) {
+        const key = rawKey.slice(0, eqIdx);
+        flags[key] = rawKey.slice(eqIdx + 1);
+        continue;
+      }
       const next = argv[i + 1];
-      if (next !== undefined && next !== '--' && !next.startsWith('--')) {
-        flags[key] = next;
+      if (next !== undefined && next !== '--' && !next.startsWith('--') && next !== '-h') {
+        flags[rawKey] = next;
         i += 1;
       } else {
-        flags[key] = true;
+        flags[rawKey] = true;
       }
       continue;
     }
     positionals.push(arg);
   }
 
+  const envJson = process.env.TARMAC_OUTPUT?.trim().toLowerCase() === 'json';
+  const explicitJsonFalse = flags.json === false || flags.json === 'false';
+  const json = explicitJsonFalse ? false : flags.json === true || flags.json === 'true' || envJson;
+  const help = flags.help === true || flags.help === 'true';
+
   return {
     positionals,
     flags,
     command,
-    json: flags.json === true || flags.json === 'true',
+    json,
+    help,
   };
 }
 
@@ -301,33 +329,30 @@ export function resolveSshConnection(
   return { host: parsed.host, ...(user ? { user } : {}), port };
 }
 
-function extractDevice(value: unknown): Record<string, unknown> | undefined {
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    const device = record.device;
-    if (device && typeof device === 'object') {
-      return device as Record<string, unknown>;
-    }
-    if (typeof record.id === 'string') return record;
+function readMaxBytes(flags: Record<string, string | boolean>, json: boolean): number {
+  if (boolFlag(flags, 'full') === true) return 0;
+  const explicit = intFlag(flags, 'max-bytes');
+  if (explicit !== undefined) {
+    if (explicit < 128) throw new Error('--max-bytes must be >= 128 (or pass --full)');
+    return explicit;
   }
-  return undefined;
+  return json ? DEFAULT_MAX_OUTPUT_BYTES : 0;
 }
 
-async function resolveDevice(
-  client: TarmacClient,
-  target: string,
-): Promise<Record<string, unknown>> {
-  try {
-    const device = extractDevice(await client.inspectDevice(target));
-    if (device) return device;
-  } catch (error) {
-    if (!(error instanceof TarmacApiError) || error.status !== 404) throw error;
-  }
+function isDryRun(flags: Record<string, string | boolean>): boolean {
+  return boolFlag(flags, 'dry-run') === true;
+}
 
-  const rows = listOf(await client.listDevices(), 'devices');
-  const match = rows.find((row) => row.name === target || row.id === target);
-  if (!match) throw new Error(`Device not found: ${target}`);
-  return match;
+function emitDryRun(action: string, payload: unknown, json: boolean): void {
+  emit({ ok: true, dryRun: true, action, payload }, json, `[dry-run] ${action}: ${JSON.stringify(payload)}`);
+}
+
+async function readStdinText(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+  }
+  return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '');
 }
 
 function secretValue(value: unknown): string {
@@ -529,46 +554,11 @@ async function makeClient(parsed: ParsedArgs): Promise<TarmacClient> {
 }
 
 function usage(): string {
-  return [
-    'tarmac <command> [options] [--json]',
-    '',
-    'Workspace selection (applies to all API commands & `mcp serve`):',
-    '  --profile <local|cloud|name>   Select saved profile or local auto-connect',
-    '  --workspace <name>             Alias for --profile (useful with devices --profile)',
-    '  (Zero-config fallback: auto-connects to running Local Mode backend if unconfigured)',
-    '',
-    'Commands:',
-    '  guide [--lang zh|en]',
-    '  prompt [list|gpu|cf|vps|local|add-device|project] [--lang zh|en]',
-    '  --version | -v',
-    '  auth login [--url <url>] [--token <token>] [--profile <name>] [--no-default] [--name <clientName>] [--no-open]',
-    '  auth profiles | list',
-    '  auth use <profile>',
-    '  auth whoami',
-    '  overview',
-    '  devices list | inspect <id> | register | update <id>',
-    '  ports list --device <id>',
-    '  services list [--device <id>] | create --device <id> --name <name>',
-    '  services deploy --device <id> --name <name> [--runner process|docker|compose|systemd|winservice] [--cmd <cmd>]',
-    '  services start|stop|restart <deviceId>/<serviceName>',
-    '  services logs <deviceId>/<serviceName> [--tail 200]',
-    '  secrets list | set <key> <value> | get <key> | delete <key>',
-    '  tokens list | create --name <name> | revoke <id>',
-    '  tasks list [--device <id>] | create --device <id> --name <name> --cmd <cmd> | update <id> | delete <id>',
-    '  tasks runs <id> [--limit 20] | run <id>',
-    '  audit list [--limit 50]',
-    '  alerts list [--limit 30] | test',
-    '  fs push <localPath> <deviceId>:<remotePath>',
-    '  ssh <deviceIdOrName> [--user <user>] [--port <port>] [--key-secret <secretKey>] [-- <command>]',
-    '  exec --device <id> [--secret-ref a,b] [--cwd <dir>] [--timeout 60] -- <command>',
-    '  mcp serve [--profile <name>]',
-    '',
-    'Add --json to any command for machine-readable output.',
-  ].join('\n');
+  return renderTopLevelHelp();
 }
 
 async function dispatch(parsed: ParsedArgs): Promise<void> {
-  const { positionals, flags, json } = parsed;
+  const { positionals, flags, json, help } = parsed;
   const command = positionals[0];
   const sub = positionals[1];
 
@@ -577,7 +567,38 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
     return;
   }
 
+  if (help || !command) {
+    if (!command || command === 'help') {
+      if (json) {
+        emit(getSchema(), true);
+      } else {
+        console.log(renderTopLevelHelp());
+      }
+      return;
+    }
+    const scoped = renderCommandHelp(command, sub);
+    if (scoped) {
+      if (json) {
+        emit(getSchema(sub ? `${command}.${sub}` : command), true);
+      } else {
+        console.log(scoped);
+      }
+      return;
+    }
+    if (json) {
+      emit(getSchema(), true);
+    } else {
+      console.log(renderTopLevelHelp());
+    }
+    return;
+  }
+
   switch (command) {
+    case 'schema': {
+      const topic = positionals.slice(1).join('.').trim() || undefined;
+      emit(getSchema(topic), true);
+      return;
+    }
     case 'auth': {
       if (sub === 'login') {
         const requestedProfile = resolveWorkspaceProfileFlag(parsed);
@@ -823,16 +844,20 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
 
     case 'devices': {
       if (sub === 'list') {
+        const full = boolFlag(flags, 'full') ?? false;
         const client = await makeClient(parsed);
         const rows = listOf(await client.listDevices(), 'devices');
-        emit(rows, json);
+        emit(full ? rows : rows.map(summarizeDevice), json);
         return;
       }
       if (sub === 'inspect') {
-        const id = positionals[2];
-        if (!id) throw new Error('Usage: tarmac devices inspect <id>');
+        const target = positionals[2];
+        if (!target) throw new Error('Usage: tarmac devices inspect <idOrName>');
+        const full = boolFlag(flags, 'full') ?? false;
+        const include = csvFlag(flags, 'include');
         const client = await makeClient(parsed);
-        emit(await client.inspectDevice(id), json);
+        const device = await resolveDeviceRecord(client, target);
+        emit(formatDeviceInspect(device, { full, include }), json);
         return;
       }
       if (sub === 'register') {
@@ -845,13 +870,17 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
             ? { directUrl: stringFlag(flags, 'direct-url') }
             : {}),
         });
+        if (isDryRun(flags)) {
+          emitDryRun('devices.register', body, json);
+          return;
+        }
         const client = await makeClient(parsed);
         emit(await client.registerDevice(body), json);
         return;
       }
       if (sub === 'update') {
-        const id = positionals[2];
-        if (!id) throw new Error('Usage: tarmac devices update <id> [options]');
+        const target = positionals[2];
+        if (!target) throw new Error('Usage: tarmac devices update <idOrName> [options]');
         const patch: Record<string, unknown> = {};
         const offlineAlert = boolFlag(flags, 'offline-alert');
         if (offlineAlert !== undefined) patch.offlineAlert = offlineAlert;
@@ -861,33 +890,57 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         if (directUrl !== undefined) patch.directUrl = directUrl;
         const body = UpdateDeviceRequestSchema.parse(patch);
         const client = await makeClient(parsed);
+        const id = await resolveDeviceId(client, target);
+        if (isDryRun(flags)) {
+          emitDryRun('devices.update', { id, patch: body }, json);
+          return;
+        }
         emit(await client.updateDevice(id, body), json);
         return;
       }
-      throw new Error('Usage: tarmac devices <list|inspect|register|update>');
+      if (sub === 'delete') {
+        const target = positionals[2];
+        if (!target) throw new Error('Usage: tarmac devices delete <idOrName>');
+        const client = await makeClient(parsed);
+        const id = await resolveDeviceId(client, target);
+        if (isDryRun(flags)) {
+          emitDryRun('devices.delete', { id, target }, json);
+          return;
+        }
+        const result = await client.deleteDevice(id);
+        emit(result ?? { ok: true, id }, json, `Deleted device ${id}`);
+        return;
+      }
+      throw new Error('Usage: tarmac devices <list|inspect|register|update|delete>');
     }
 
     case 'ports': {
       if (sub === 'list') {
-        const deviceId = requireFlag(flags, 'device', '--device <id>');
+        const target = requireFlag(flags, 'device', '--device <idOrName>');
         const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, target);
         const rows = listOf(await client.listPorts(deviceId), 'ports');
         emit(rows, json);
         return;
       }
-      throw new Error('Usage: tarmac ports list --device <id>');
+      throw new Error('Usage: tarmac ports list --device <idOrName>');
     }
 
     case 'services': {
       if (sub === 'list') {
+        const target = stringFlag(flags, 'device');
         const client = await makeClient(parsed);
-        const rows = listOf(await client.listServices(stringFlag(flags, 'device')), 'services');
+        const deviceId = target ? await resolveDeviceId(client, target) : undefined;
+        const rows = listOf(await client.listServices(deviceId), 'services');
         emit(rows, json);
         return;
       }
       if (sub === 'create') {
+        const rawDevice = requireFlag(flags, 'device', '--device <idOrName>');
+        const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, rawDevice);
         const body = CreateServiceRequestSchema.parse({
-          deviceId: requireFlag(flags, 'device', '--device <id>'),
+          deviceId,
           name: requireFlag(flags, 'name'),
           runner: parseRunner(stringFlag(flags, 'runner')),
           ...(stringFlag(flags, 'cmd') ? { command: stringFlag(flags, 'cmd') } : {}),
@@ -912,12 +965,15 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
             : {}),
           healthCheck: healthCheckFromFlags(flags),
         });
-        const client = await makeClient(parsed);
+        if (isDryRun(flags)) {
+          emitDryRun('services.create', body, json);
+          return;
+        }
         emit(await client.createService(body), json);
         return;
       }
       if (sub === 'deploy') {
-        const deviceId = requireFlag(flags, 'device', '--device <id>');
+        const rawDevice = requireFlag(flags, 'device', '--device <idOrName>');
         const name = requireFlag(flags, 'name');
         const runner = parseRunner(stringFlag(flags, 'runner'));
         const command = stringFlag(flags, 'cmd');
@@ -931,11 +987,12 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const healthCheck = healthCheckFromFlags(flags);
 
         const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, rawDevice);
 
         const portFlag = stringFlag(flags, 'port');
         let ports: number[] = [];
         if (portFlag === 'auto') {
-          ports = [await client.suggestPort(deviceId)];
+          ports = isDryRun(flags) ? [0] : [await client.suggestPort(deviceId)];
         } else if (portFlag !== undefined) {
           const parsedPort = Number(portFlag);
           if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
@@ -952,13 +1009,22 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
           ...(cwd ? { cwd } : {}),
           ...(unitName ? { unitName } : {}),
           ...(composeFile ? { composeFile } : {}),
-          ports,
+          ports: portFlag === 'auto' && isDryRun(flags) ? [] : ports,
           secretRefs,
           autoRecover,
           maxRestarts,
           alertOnDown,
           healthCheck,
         });
+
+        if (isDryRun(flags)) {
+          emitDryRun(
+            'services.deploy',
+            { ...createBody, portAllocation: portFlag === 'auto' ? 'auto' : ports },
+            json,
+          );
+          return;
+        }
 
         const existingRows = listOf(await client.listServices(deviceId), 'services');
         const existing = existingRows.find((row) => row.name === name);
@@ -1019,11 +1085,53 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         );
         return;
       }
+      if (sub === 'update') {
+        const id = positionals[2];
+        if (!id) throw new Error('Usage: tarmac services update <serviceId> [options]');
+        const patch: Record<string, unknown> = {};
+        if (stringFlag(flags, 'name')) patch.name = stringFlag(flags, 'name');
+        if (stringFlag(flags, 'runner')) patch.runner = parseRunner(stringFlag(flags, 'runner'));
+        if (stringFlag(flags, 'cmd') !== undefined) patch.command = stringFlag(flags, 'cmd');
+        if (stringFlag(flags, 'cwd') !== undefined) patch.cwd = stringFlag(flags, 'cwd');
+        if (stringFlag(flags, 'unit-name') !== undefined) patch.unitName = stringFlag(flags, 'unit-name');
+        if (stringFlag(flags, 'compose-file') !== undefined) patch.composeFile = stringFlag(flags, 'compose-file');
+        const portNum = intFlag(flags, 'port');
+        if (portNum !== undefined) patch.ports = [portNum];
+        const secretRefs = csvFlag(flags, 'secret-ref');
+        if (secretRefs !== undefined) patch.secretRefs = secretRefs;
+        const autoRecover = boolFlag(flags, 'auto-recover');
+        if (autoRecover !== undefined) patch.autoRecover = autoRecover;
+        const alertOnDown = boolFlag(flags, 'alert-on-down');
+        if (alertOnDown !== undefined) patch.alertOnDown = alertOnDown;
+        const maxRestarts = intFlag(flags, 'max-restarts');
+        if (maxRestarts !== undefined) patch.maxRestarts = maxRestarts;
+        const body = UpdateServiceRequestSchema.parse(patch);
+        if (isDryRun(flags)) {
+          emitDryRun('services.update', { id, patch: body }, json);
+          return;
+        }
+        const client = await makeClient(parsed);
+        emit(await client.updateService(id, body as UpdateServiceRequest), json);
+        return;
+      }
+      if (sub === 'delete') {
+        const id = positionals[2];
+        if (!id) throw new Error('Usage: tarmac services delete <serviceId>');
+        if (isDryRun(flags)) {
+          emitDryRun('services.delete', { id }, json);
+          return;
+        }
+        const client = await makeClient(parsed);
+        const result = await client.deleteService(id);
+        emit(result ?? { ok: true, id }, json, `Deleted service ${id}`);
+        return;
+      }
       if (sub === 'start' || sub === 'stop' || sub === 'restart') {
         const ref = parseDeviceServiceRef(positionals[2] ?? '');
         const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, ref.deviceId);
         const ticket = await client.issueTicket({
-          deviceId: ref.deviceId,
+          deviceId,
           action: 'restart',
           secretRefs: [],
           ttlSeconds: 60,
@@ -1040,16 +1148,18 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         emit(
           result,
           json,
-          `${sub} requested for ${ref.serviceName} on ${ref.deviceId}`,
+          `${sub} requested for ${ref.serviceName} on ${deviceId}`,
         );
         return;
       }
       if (sub === 'logs') {
         const ref = parseDeviceServiceRef(positionals[2] ?? '');
         const tail = intFlag(flags, 'tail') ?? 200;
+        const maxBytes = readMaxBytes(flags, json);
         const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, ref.deviceId);
         const ticket = await client.issueTicket({
-          deviceId: ref.deviceId,
+          deviceId,
           action: 'read',
           secretRefs: [],
           ttlSeconds: 60,
@@ -1063,15 +1173,25 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
           ref.serviceName,
           tail,
         );
+        const bounded = truncateTextOutput(result.text, maxBytes, 'tail');
         if (json) {
-          console.log(JSON.stringify(result, null, 2));
+          emit(
+            {
+              name: result.name,
+              lines: bounded.truncated ? bounded.text.split(/\r?\n/) : result.lines,
+              text: bounded.text,
+              truncated: bounded.truncated,
+              totalBytes: bounded.totalBytes,
+            },
+            true,
+          );
         } else {
-          console.log(result.text.length > 0 ? result.text : `(no logs for ${ref.serviceName})`);
+          console.log(bounded.text.length > 0 ? bounded.text : `(no logs for ${ref.serviceName})`);
         }
         return;
       }
       throw new Error(
-        'Usage: tarmac services <list|create|deploy|start|stop|restart|logs>',
+        'Usage: tarmac services <list|create|deploy|update|delete|start|stop|restart|logs>',
       );
     }
 
@@ -1084,17 +1204,46 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       }
       if (sub === 'set') {
         const key = positionals[2];
-        const value = positionals[3];
-        if (!key || value === undefined) {
-          throw new Error('Usage: tarmac secrets set <key> <value> [--scope <scope>]');
+        if (!key) {
+          throw new Error(
+            'Usage: tarmac secrets set <key> [value] [--value-stdin | --from-env <ENV>] [--scope <scope>] [--device <idOrName>]',
+          );
         }
+        let value = positionals[3];
+        const fromEnv = stringFlag(flags, 'from-env');
+        const valueStdin = boolFlag(flags, 'value-stdin') === true;
+        if (fromEnv) {
+          const envVal = process.env[fromEnv];
+          if (envVal === undefined) {
+            throw new Error(`Environment variable "${fromEnv}" is not set`);
+          }
+          value = envVal;
+        } else if (valueStdin) {
+          value = await readStdinText();
+        }
+        if (value === undefined || value.length === 0) {
+          throw new Error(
+            'Missing secret value. Pass [value], --value-stdin, or --from-env <VAR>.',
+          );
+        }
+        const client = await makeClient(parsed);
+        const rawDevice = stringFlag(flags, 'device');
+        const deviceId = rawDevice ? await resolveDeviceId(client, rawDevice) : undefined;
         const body = UpsertSecretRequestSchema.parse({
           key,
           value,
           scope: stringFlag(flags, 'scope') ?? 'global',
-          ...(stringFlag(flags, 'device') ? { deviceId: stringFlag(flags, 'device') } : {}),
+          ...(deviceId ? { deviceId } : {}),
+          ...(stringFlag(flags, 'description') ? { description: stringFlag(flags, 'description') } : {}),
         });
-        const client = await makeClient(parsed);
+        if (isDryRun(flags)) {
+          emitDryRun(
+            'secrets.set',
+            { key: body.key, scope: body.scope, deviceId: body.deviceId ?? null, value: '***redacted***' },
+            json,
+          );
+          return;
+        }
         const result = await client.setSecret(body);
         emit(result ?? { ok: true, key, scope: body.scope }, json);
         return;
@@ -1109,6 +1258,10 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       if (sub === 'delete') {
         const key = positionals[2];
         if (!key) throw new Error('Usage: tarmac secrets delete <key>');
+        if (isDryRun(flags)) {
+          emitDryRun('secrets.delete', { key }, json);
+          return;
+        }
         const client = await makeClient(parsed);
         const result = await client.deleteSecret(key);
         emit(result ?? { ok: true, key }, json);
@@ -1180,7 +1333,7 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       }
 
       const client = await makeClient(parsed);
-      const device = await resolveDevice(client, target);
+      const device = await resolveDeviceRecord(client, target);
       const connection = resolveSshConnection(device, {
         ...(stringFlag(flags, 'user') ? { user: stringFlag(flags, 'user') } : {}),
         ...(port !== undefined ? { port } : {}),
@@ -1194,9 +1347,23 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         privateKey = await tryReadSecretValue(client, `ssh/${device.name}/private_key`);
       }
 
+      const interactive = boolFlag(flags, 'interactive') === true;
+      const nonInteractive = !interactive && (parsed.command.length > 0 || json || !process.stdin.isTTY);
+      const maxBytes = readMaxBytes(flags, json);
+
       let tempKeyPath: string | undefined;
       try {
         const sshArgs: string[] = [];
+        if (nonInteractive) {
+          sshArgs.push(
+            '-o',
+            'BatchMode=yes',
+            '-o',
+            'ConnectTimeout=10',
+            '-o',
+            'StrictHostKeyChecking=accept-new',
+          );
+        }
         if (privateKey) {
           tempKeyPath = await writeTempPrivateKey(privateKey);
           sshArgs.push('-i', tempKeyPath);
@@ -1208,6 +1375,43 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const destination = connection.user
           ? `${connection.user}@${connection.host}`
           : connection.host;
+
+        if (json && parsed.command.length > 0) {
+          const startedAt = Date.now();
+          const proc = Bun.spawn(['ssh', ...sshArgs, destination, ...parsed.command], {
+            stdin: 'ignore',
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const [rawStdout, rawStderr, exitCode] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited,
+          ]);
+          const outBounded = truncateTextOutput(rawStdout, maxBytes, 'head-tail');
+          const errBounded = truncateTextOutput(rawStderr, maxBytes, 'head-tail');
+          emit(
+            {
+              ok: exitCode === 0,
+              host: connection.host,
+              user: connection.user ?? null,
+              port: connection.port,
+              command: parsed.command.join(' '),
+              exitCode,
+              durationMs: Date.now() - startedAt,
+              stdout: outBounded.text,
+              stderr: errBounded.text,
+              truncated: outBounded.truncated || errBounded.truncated,
+              stdoutTotalBytes: outBounded.totalBytes,
+              stderrTotalBytes: errBounded.totalBytes,
+            },
+            true,
+          );
+          if (exitCode !== 0) {
+            process.exitCode = exitCode > 0 && exitCode < 256 ? exitCode : 1;
+          }
+          return;
+        }
 
         const proc = Bun.spawn(['ssh', ...sshArgs, destination, ...parsed.command], {
           stdin: 'inherit',
@@ -1227,11 +1431,11 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
     }
 
     case 'exec': {
-      const deviceId = requireFlag(flags, 'device', '--device <id>');
+      const rawDevice = requireFlag(flags, 'device', '--device <idOrName>');
       const commandText = parsed.command.join(' ').trim();
       if (!commandText) {
         throw new Error(
-          'Missing command. Usage: tarmac exec --device <id> [options] -- <command>',
+          'Missing command. Usage: tarmac exec --device <idOrName> [options] -- <command>',
         );
       }
       const timeoutSeconds = intFlag(flags, 'timeout') ?? 60;
@@ -1240,8 +1444,10 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       }
       const secretRefs = csvFlag(flags, 'secret-ref') ?? [];
       const cwd = stringFlag(flags, 'cwd');
+      const maxBytes = readMaxBytes(flags, json);
 
       const client = await makeClient(parsed);
+      const deviceId = await resolveDeviceId(client, rawDevice);
       const ticket = await client.issueTicket({
         deviceId,
         action: 'exec',
@@ -1265,7 +1471,23 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       });
 
       if (json) {
-        console.log(JSON.stringify(result, null, 2));
+        const outBounded = truncateTextOutput(result.stdout ?? '', maxBytes, 'head-tail');
+        const errBounded = truncateTextOutput(result.stderr ?? '', maxBytes, 'head-tail');
+        console.log(
+          JSON.stringify(
+            {
+              exitCode: result.exitCode,
+              durationMs: result.durationMs,
+              stdout: outBounded.text,
+              stderr: errBounded.text,
+              truncated: outBounded.truncated || errBounded.truncated,
+              stdoutTotalBytes: outBounded.totalBytes,
+              stderrTotalBytes: errBounded.totalBytes,
+            },
+            null,
+            2,
+          ),
+        );
       } else {
         if (result.stdout) {
           process.stdout.write(result.stdout.endsWith('\n') ? result.stdout : `${result.stdout}\n`);
@@ -1288,13 +1510,14 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const localPath = positionals[2];
         const remoteRef = positionals[3];
         if (!localPath || !remoteRef) {
-          throw new Error('Usage: tarmac fs push <localPath> <deviceId>:<remotePath>');
+          throw new Error('Usage: tarmac fs push <localPath> <deviceIdOrName>:<remotePath>');
         }
         const ref = parseDevicePathRef(remoteRef);
         const content = await readFile(localPath);
         const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, ref.deviceId);
         const ticket = await client.issueTicket({
-          deviceId: ref.deviceId,
+          deviceId,
           action: 'fs',
           secretRefs: [],
           ttlSeconds: 120,
@@ -1309,28 +1532,33 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         emit(
           result,
           json,
-          `Pushed ${localPath} -> ${ref.deviceId}:${ref.remotePath} (${result.bytesWritten} bytes)`,
+          `Pushed ${localPath} -> ${deviceId}:${ref.remotePath} (${result.bytesWritten} bytes)`,
         );
         return;
       }
-      throw new Error('Usage: tarmac fs push <localPath> <deviceId>:<remotePath>');
+      throw new Error('Usage: tarmac fs push <localPath> <deviceIdOrName>:<remotePath>');
     }
 
     case 'tasks': {
       if (sub === 'list') {
+        const rawDevice = stringFlag(flags, 'device');
         const client = await makeClient(parsed);
-        const rows = listOf(await client.listTasks(stringFlag(flags, 'device')), 'tasks');
+        const deviceId = rawDevice ? await resolveDeviceId(client, rawDevice) : undefined;
+        const rows = listOf(await client.listTasks(deviceId), 'tasks');
         emit(rows, json);
         return;
       }
       if (sub === 'create') {
+        const rawDevice = requireFlag(flags, 'device', '--device <idOrName>');
+        const client = await makeClient(parsed);
+        const deviceId = await resolveDeviceId(client, rawDevice);
         const cron = stringFlag(flags, 'cron');
         const secretRefs = csvFlag(flags, 'secret-ref');
         const timeoutSeconds = intFlag(flags, 'timeout');
         const enabled = boolFlag(flags, 'enabled');
         const alertOnFailure = boolFlag(flags, 'alert-on-failure');
         const body = CreateTaskRequestSchema.parse({
-          deviceId: requireFlag(flags, 'device', '--device <id>'),
+          deviceId,
           name: requireFlag(flags, 'name'),
           command: requireFlag(flags, 'cmd'),
           ...(stringFlag(flags, 'cwd') ? { cwd: stringFlag(flags, 'cwd') } : {}),
@@ -1340,7 +1568,10 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
           ...(enabled !== undefined ? { enabled } : {}),
           ...(alertOnFailure !== undefined ? { alertOnFailure } : {}),
         });
-        const client = await makeClient(parsed);
+        if (isDryRun(flags)) {
+          emitDryRun('tasks.create', body, json);
+          return;
+        }
         emit(await client.createTask(body), json);
         return;
       }
@@ -1357,6 +1588,10 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const cmd = stringFlag(flags, 'cmd');
         if (cmd !== undefined) patch.command = cmd;
         const body = UpdateTaskRequestSchema.parse(patch);
+        if (isDryRun(flags)) {
+          emitDryRun('tasks.update', { id, patch: body }, json);
+          return;
+        }
         const client = await makeClient(parsed);
         emit(await client.updateTask(id, body), json);
         return;
@@ -1364,6 +1599,10 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
       if (sub === 'delete') {
         const id = positionals[2];
         if (!id) throw new Error('Usage: tarmac tasks delete <id>');
+        if (isDryRun(flags)) {
+          emitDryRun('tasks.delete', { id }, json);
+          return;
+        }
         const client = await makeClient(parsed);
         const result = await client.deleteTask(id);
         emit(result ?? { ok: true, id }, json, `Deleted task ${id}`);
@@ -1442,7 +1681,46 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         emit(await client.testAlert(), json);
         return;
       }
-      throw new Error('Usage: tarmac alerts <list|test>');
+      if (sub === 'settings') {
+        const action = positionals[2] ?? 'get';
+        const hasMutations =
+          stringFlag(flags, 'email') !== undefined ||
+          stringFlag(flags, 'webhook') !== undefined ||
+          boolFlag(flags, 'clear-email') === true ||
+          boolFlag(flags, 'clear-webhook') === true;
+        if (action === 'get' && !hasMutations) {
+          const client = await makeClient(parsed);
+          emit(await client.getAlertSettings(), json);
+          return;
+        }
+        if (action === 'set' || hasMutations) {
+          const payload: { emailTo?: string | null; webhookUrl?: string | null } = {};
+          if (boolFlag(flags, 'clear-email') === true) payload.emailTo = null;
+          else if (stringFlag(flags, 'email') !== undefined) {
+            payload.emailTo = stringFlag(flags, 'email')!.trim() || null;
+          }
+          if (boolFlag(flags, 'clear-webhook') === true) payload.webhookUrl = null;
+          else if (stringFlag(flags, 'webhook') !== undefined) {
+            payload.webhookUrl = stringFlag(flags, 'webhook')!.trim() || null;
+          }
+          if (Object.keys(payload).length === 0) {
+            throw new Error(
+              'Pass --email <csv>, --webhook <url>, --clear-email, or --clear-webhook',
+            );
+          }
+          if (isDryRun(flags)) {
+            emitDryRun('alerts.settings.set', payload, json);
+            return;
+          }
+          const client = await makeClient(parsed);
+          emit(await client.updateAlertSettings(payload), json);
+          return;
+        }
+        throw new Error(
+          'Usage: tarmac alerts settings [get|set] [--email <csv> | --clear-email] [--webhook <url> | --clear-webhook]',
+        );
+      }
+      throw new Error('Usage: tarmac alerts <list|test|settings>');
     }
 
     case 'guide': {
@@ -1514,23 +1792,28 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   try {
     await dispatch(parsed);
   } catch (error) {
-    const status = error instanceof TarmacApiError ? error.status : undefined;
+    const classified = classifyError(error);
     if (parsed.json) {
       console.log(
         JSON.stringify(
           {
             ok: false,
-            ...(status !== undefined ? { status } : {}),
-            error: errorText(error),
+            code: classified.code,
+            ...(classified.status !== undefined ? { status: classified.status } : {}),
+            error: classified.error,
+            ...(classified.hint ? { hint: classified.hint } : {}),
           },
           null,
           2,
         ),
       );
     } else {
-      console.error(`Error: ${errorText(error)}`);
+      console.error(`Error [${classified.code}]: ${classified.error}`);
+      if (classified.hint) {
+        console.error(`Hint: ${classified.hint}`);
+      }
     }
-    process.exitCode = 1;
+    process.exitCode = classified.exitCode;
   }
 }
 
