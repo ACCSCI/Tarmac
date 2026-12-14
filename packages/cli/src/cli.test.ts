@@ -938,13 +938,15 @@ describe('agent versioning & devices upgrade', () => {
     expect(queuedPayload).toEqual({ targetVersion: '0.2.3' });
   });
 
-  test('falls back to legacy /exec upgrade when agent returns 404 on /self-update', async () => {
+  test('falls back to legacy /exec upgrade when agent returns 404 on /self-update with fresh tickets', async () => {
     const originalFetch = globalThis.fetch;
-    const calls: Array<{ url: string; body: unknown }> = [];
+    const calls: Array<{ url: string; ticket: string | null; body: unknown }> = [];
+    let ticketCounter = 0;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const headers = new Headers(init?.headers);
       const parsedBody = init?.body ? JSON.parse(String(init.body)) : null;
-      calls.push({ url, body: parsedBody });
+      calls.push({ url, ticket: headers.get('X-Tarmac-Ticket'), body: parsedBody });
       if (url.endsWith('/self-update')) {
         return new Response('404 Not Found', { status: 404, statusText: 'Not Found' });
       }
@@ -970,11 +972,14 @@ describe('agent versioning & devices upgrade', () => {
             },
           ],
         }),
-        issueTicket: async () => ({
-          ticket: 'tok_ticket',
-          directUrl: 'http://127.0.0.1:8788',
-          injectedEnv: {},
-        }),
+        issueTicket: async () => {
+          ticketCounter += 1;
+          return {
+            ticket: `tok_ticket_${ticketCounter}`,
+            directUrl: 'http://127.0.0.1:8788',
+            injectedEnv: {},
+          };
+        },
       });
 
       const res = await upgradeDeviceTarget(mockClient, {
@@ -989,8 +994,81 @@ describe('agent versioning & devices upgrade', () => {
       expect(calls.length).toBe(2);
       expect(calls[0]!.url).toBe('http://127.0.0.1:8788/self-update');
       expect(calls[1]!.url).toBe('http://127.0.0.1:8788/exec');
+      expect(calls[0]!.ticket).toBe('tok_ticket_1');
+      expect(calls[1]!.ticket).toBe('tok_ticket_2');
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  test('issues distinct tickets for fs/push, /self-update, and /exec fallback in --binary mode', async () => {
+    const originalFetch = globalThis.fetch;
+    const tmpDir = await mkdtemp(join(tmpdir(), 'tarmac-cli-bin-'));
+    const fakeBin = join(tmpDir, 'tarmac-agent');
+    await writeFile(fakeBin, 'binary-payload', 'utf8');
+
+    const calls: Array<{ url: string; ticket: string | null }> = [];
+    let ticketCounter = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      calls.push({ url, ticket: headers.get('X-Tarmac-Ticket') });
+      if (url.endsWith('/fs/push')) {
+        return new Response(
+          JSON.stringify({ ok: true, remotePath: '/tmp/tarmac-agent', bytesWritten: 14 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/self-update')) {
+        return new Response('404 Not Found', { status: 404, statusText: 'Not Found' });
+      }
+      if (url.endsWith('/exec')) {
+        return new Response(
+          JSON.stringify({ exitCode: 0, stdout: 'scheduled\n', stderr: '', durationMs: 5 }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      const mockClient = makeMockClient({
+        listDevices: async () => ({
+          devices: [
+            {
+              id: 'dev_lin',
+              name: 'linux-box',
+              os: 'linux',
+              arch: 'x64',
+              agentVersion: '0.2.1',
+            },
+          ],
+        }),
+        issueTicket: async () => {
+          ticketCounter += 1;
+          return {
+            ticket: `bin_ticket_${ticketCounter}`,
+            directUrl: 'http://127.0.0.1:8788',
+            injectedEnv: {},
+          };
+        },
+      });
+
+      const res = await upgradeDeviceTarget(mockClient, {
+        target: 'linux-box',
+        binaryPath: fakeBin,
+        version: '0.2.2',
+      });
+      expect(res.ok).toBe(true);
+      expect(res.method).toBe('legacy_binary_push_fallback');
+      expect(calls).toEqual([
+        { url: 'http://127.0.0.1:8788/fs/push', ticket: 'bin_ticket_1' },
+        { url: 'http://127.0.0.1:8788/self-update', ticket: 'bin_ticket_2' },
+        { url: 'http://127.0.0.1:8788/exec', ticket: 'bin_ticket_3' },
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

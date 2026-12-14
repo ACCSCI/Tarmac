@@ -699,15 +699,18 @@ export async function upgradeDeviceTarget(
   }
 
   const isWin = deviceOs.toLowerCase().startsWith('win');
-  const ticket = await client.issueTicket({
-    deviceId,
-    action: 'admin',
-    secretRefs: [],
-    ttlSeconds: 180,
-  });
-  if (!ticket || typeof ticket.ticket !== 'string' || typeof ticket.directUrl !== 'string') {
-    throw new TarmacApiError(500, 'Core returned an invalid ticket response');
-  }
+  const issueFreshAdminTicket = async () => {
+    const issued = await client.issueTicket({
+      deviceId,
+      action: 'admin',
+      secretRefs: [],
+      ttlSeconds: 180,
+    });
+    if (!issued || typeof issued.ticket !== 'string' || typeof issued.directUrl !== 'string') {
+      throw new TarmacApiError(500, 'Core returned an invalid ticket response');
+    }
+    return issued;
+  };
 
   if (options.binaryPath) {
     const buf = await readFile(options.binaryPath);
@@ -717,14 +720,16 @@ export async function upgradeDeviceTarget(
     const remoteStagePath = isWin
       ? `C:/Users/Public/tarmac-upgrade-${Date.now()}/tarmac-agent.exe`
       : `/tmp/tarmac-upgrade-${Date.now()}/tarmac-agent`;
-    await directFsPush(ticket.directUrl, ticket.ticket, {
+    const pushTicket = await issueFreshAdminTicket();
+    await directFsPush(pushTicket.directUrl, pushTicket.ticket, {
       remotePath: remoteStagePath,
       contentBase64: buf.toString('base64'),
       ...(isWin ? {} : { mode: 0o755 }),
     });
 
     try {
-      const res = await directSelfUpdate(ticket.directUrl, ticket.ticket, {
+      const updateTicket = await issueFreshAdminTicket();
+      const res = await directSelfUpdate(updateTicket.directUrl, updateTicket.ticket, {
         targetVersion,
         stagedBinaryPath: remoteStagePath,
       });
@@ -747,7 +752,8 @@ export async function upgradeDeviceTarget(
             os: deviceOs === 'darwin' ? 'darwin' : 'linux',
             stagedPath: remoteStagePath,
           });
-      const execResult = await directExec(ticket.directUrl, ticket.ticket, {
+      const execTicket = await issueFreshAdminTicket();
+      const execResult = await directExec(execTicket.directUrl, execTicket.ticket, {
         command,
         timeoutSeconds: 30,
         env: {},
@@ -766,7 +772,8 @@ export async function upgradeDeviceTarget(
   }
 
   try {
-    const res = await directSelfUpdate(ticket.directUrl, ticket.ticket, {
+    const updateTicket = await issueFreshAdminTicket();
+    const res = await directSelfUpdate(updateTicket.directUrl, updateTicket.ticket, {
       targetVersion,
       ...(downloadUrl ? { downloadUrl } : {}),
     });
@@ -794,7 +801,8 @@ export async function upgradeDeviceTarget(
           os: deviceOs === 'darwin' ? 'darwin' : 'linux',
           downloadUrl: resolvedUrl,
         });
-    const execResult = await directExec(ticket.directUrl, ticket.ticket, {
+    const execTicket = await issueFreshAdminTicket();
+    const execResult = await directExec(execTicket.directUrl, execTicket.ticket, {
       command,
       timeoutSeconds: 60,
       env: {},
