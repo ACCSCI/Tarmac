@@ -188,17 +188,27 @@ const STORAGE_TOKEN_KEY = 'tarmac_api_token';
 export function getStoredAuth() {
   return {
     baseUrl: localStorage.getItem(STORAGE_URL_KEY) || '',
-    token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
+    token: localStorage.getItem(STORAGE_TOKEN_KEY) || sessionStorage.getItem(STORAGE_TOKEN_KEY) || '',
   };
 }
 
-export function saveStoredAuth(baseUrl: string, token: string) {
+export function saveStoredAuth(baseUrl: string, token: string, remember = true) {
   localStorage.setItem(STORAGE_URL_KEY, baseUrl.replace(/\/+$/, ''));
-  localStorage.setItem(STORAGE_TOKEN_KEY, token.trim());
+  const cleanToken = token.trim();
+  if (remember) {
+    if (cleanToken) localStorage.setItem(STORAGE_TOKEN_KEY, cleanToken);
+    else localStorage.removeItem(STORAGE_TOKEN_KEY);
+    sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+  } else {
+    if (cleanToken) sessionStorage.setItem(STORAGE_TOKEN_KEY, cleanToken);
+    else sessionStorage.removeItem(STORAGE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+  }
 }
 
 export function clearStoredAuth() {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
+  sessionStorage.removeItem(STORAGE_TOKEN_KEY);
 }
 
 export class TarmacApi {

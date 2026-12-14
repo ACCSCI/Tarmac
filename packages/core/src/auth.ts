@@ -57,6 +57,8 @@ export function createBetterAuth(options: CreateBetterAuthOptions) {
       enabled: false,
     },
     session: {
+      expiresIn: 60 * 60 * 24 * 30, // 30 days
+      updateAge: 60 * 60 * 24,      // refresh daily when active
       cookieCache: {
         enabled: true,
         maxAge: 5 * 60,

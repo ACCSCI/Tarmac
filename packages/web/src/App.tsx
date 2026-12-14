@@ -130,13 +130,22 @@ export function App() {
     interval: number;
   } | null>(null);
   const initialBootDoneRef = useRef(false);
-  const [emailInput, setEmailInput] = useState('');
+  const [rememberMe, setRememberMe] = useState<boolean>(() => localStorage.getItem('tarmac_remember_me') !== '0');
+  const [authChecking, setAuthChecking] = useState<boolean>(() => !(desktop && !appMode));
+  const [emailInput, setEmailInput] = useState<string>(() =>
+    localStorage.getItem('tarmac_remember_me') !== '0' ? localStorage.getItem('tarmac_last_email') || '' : '',
+  );
   const [otpInput, setOtpInput] = useState('');
   const [otpSentTo, setOtpSentTo] = useState<string | null>(null);
   const [setupInitialized, setSetupInitialized] = useState<boolean | null>(null);
   const [whoami, setWhoami] = useState<WhoamiResponse | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
+
+  const handleToggleRemember = useCallback((next: boolean) => {
+    setRememberMe(next);
+    localStorage.setItem('tarmac_remember_me', next ? '1' : '0');
+  }, []);
 
   const [tab, setTab] = useState<NavTab>('overview');
   const [detailStack, setDetailStack] = useState<DetailTarget[]>([]);
@@ -257,6 +266,18 @@ export function App() {
   const api = useMemo(() => new TarmacApi(baseUrl, token), [baseUrl, token]);
   const authClient = useMemo(() => createTarmacAuthClient(baseUrl), [baseUrl]);
 
+  const handleSignOut = useCallback(async () => {
+    setMobileNavOpen(false);
+    localStorage.removeItem('tarmac_ephemeral_session');
+    sessionStorage.removeItem('tarmac_tab_alive');
+    await authClient.signOut().catch(() => {});
+    clearStoredAuth();
+    clearCloudToken();
+    setWhoami(null);
+    setToken('');
+    setOtpSentTo(null);
+  }, [authClient]);
+
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2800);
@@ -343,7 +364,13 @@ export function App() {
   }, [api, whoami, newService.deviceId]);
 
   const verifyConnection = useCallback(
-    async (urlToUse: string, tokenToUse: string, silent = false, targetMode?: AppMode) => {
+    async (
+      urlToUse: string,
+      tokenToUse: string,
+      silent = false,
+      targetMode?: AppMode,
+      rememberOverride?: boolean,
+    ) => {
       if (!silent) {
         setConnecting(true);
         setAuthError(null);
@@ -351,15 +378,20 @@ export function App() {
       try {
         const cleanUrl = urlToUse.replace(/\/+$/, '');
         const cleanToken = tokenToUse.trim();
+        const shouldRemember = rememberOverride ?? rememberMe;
         const client = new TarmacApi(cleanUrl, cleanToken);
         const me = await client.whoami();
         const effectiveMode = targetMode ?? appMode;
         if (desktop) {
           if (effectiveMode !== 'local' && cleanToken) {
-            saveCloudToken(cleanToken);
+            if (shouldRemember) {
+              saveCloudToken(cleanToken);
+            } else {
+              clearCloudToken();
+            }
           }
         } else {
-          saveStoredAuth(cleanUrl, cleanToken);
+          saveStoredAuth(cleanUrl, cleanToken, shouldRemember);
         }
         setBaseUrl(cleanUrl);
         setToken(cleanToken);
@@ -373,7 +405,7 @@ export function App() {
         if (!silent) setConnecting(false);
       }
     },
-    [appMode, desktop],
+    [appMode, desktop, rememberMe],
   );
 
   const activateMode = useCallback(
@@ -490,7 +522,7 @@ export function App() {
 
     if (desktop) {
       if (appMode === 'local') {
-        void activateMode('local');
+        void activateMode('local').finally(() => setAuthChecking(false));
       } else if (appMode === 'cloud') {
         if (keepLocalAlive) {
           void startLocalBackend().then(setLocalBackendStatus).catch(() => {});
@@ -500,33 +532,51 @@ export function App() {
         if (savedCloud) {
           void (async () => {
             try {
-              const status = await new TarmacApi(savedCloud, '').setupStatus();
-              setSetupInitialized(status.initialized);
-              if (status.initialized && savedCloudTok) {
-                await verifyConnection(savedCloud, savedCloudTok, true, 'cloud');
-              }
-            } catch {
-              setSetupInitialized(true);
+              const statusPromise = new TarmacApi(savedCloud, '').setupStatus();
+              const verifyPromise = savedCloudTok
+                ? verifyConnection(savedCloud, savedCloudTok, true, 'cloud')
+                : Promise.resolve();
+              const [statusRes] = await Promise.allSettled([statusPromise, verifyPromise]);
+              setSetupInitialized(statusRes.status === 'fulfilled' ? statusRes.value.initialized : true);
+            } finally {
+              setAuthChecking(false);
             }
           })();
         } else {
           setSetupInitialized(true);
+          setAuthChecking(false);
         }
+      } else {
+        setAuthChecking(false);
       }
       return;
     }
 
     void (async () => {
       try {
-        const client = new TarmacApi(stored.baseUrl.replace(/\/+$/, ''), '');
-        const status = await client.setupStatus();
-        setSetupInitialized(status.initialized);
-        if (status.initialized) {
-          await verifyConnection(stored.baseUrl, stored.token, true);
+        const cleanStoredUrl = stored.baseUrl.replace(/\/+$/, '');
+        const isEphemeral = localStorage.getItem('tarmac_ephemeral_session') === '1';
+        const hasTabAlive = sessionStorage.getItem('tarmac_tab_alive') === '1';
+
+        if (isEphemeral && !hasTabAlive) {
+          localStorage.removeItem('tarmac_ephemeral_session');
+          clearStoredAuth();
+          await createTarmacAuthClient(cleanStoredUrl).signOut().catch(() => {});
+          const status = await new TarmacApi(cleanStoredUrl, '').setupStatus().catch(() => ({ initialized: true }));
+          setSetupInitialized(status.initialized);
+          return;
         }
-      } catch {
-        setSetupInitialized(true);
-        await verifyConnection(stored.baseUrl, stored.token, true);
+        if (isEphemeral) {
+          sessionStorage.setItem('tarmac_tab_alive', '1');
+        }
+
+        const [statusRes] = await Promise.allSettled([
+          new TarmacApi(cleanStoredUrl, '').setupStatus(),
+          verifyConnection(stored.baseUrl, stored.token, true),
+        ]);
+        setSetupInitialized(statusRes.status === 'fulfilled' ? statusRes.value.initialized : true);
+      } finally {
+        setAuthChecking(false);
       }
     })();
   }, [desktop, appMode, activateMode, stored.baseUrl, stored.token, verifyConnection]);
@@ -649,8 +699,17 @@ export function App() {
       }
       clearStoredAuth();
       setToken('');
+      if (rememberMe) {
+        localStorage.removeItem('tarmac_ephemeral_session');
+        sessionStorage.removeItem('tarmac_tab_alive');
+        localStorage.setItem('tarmac_last_email', otpSentTo);
+      } else {
+        localStorage.setItem('tarmac_ephemeral_session', '1');
+        sessionStorage.setItem('tarmac_tab_alive', '1');
+        localStorage.removeItem('tarmac_last_email');
+      }
       setSetupInitialized(true);
-      await verifyConnection(baseUrl, '', false);
+      await verifyConnection(baseUrl, '', false, undefined, rememberMe);
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Verification failed');
     } finally {
@@ -903,8 +962,44 @@ export function App() {
     );
   }
 
+  if (authChecking) {
+    const isZh = locale === 'zh';
+    return wrapWinFrame(
+      <div
+        data-testid="auth-boot-splash"
+        className="apron-grid flex min-h-full items-center justify-center p-6 text-xs text-[var(--ink-secondary)]"
+      >
+        <div className="flex items-center gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-5 py-4 shadow-xl">
+          <div className="flex h-8 w-8 items-center justify-center rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] font-mono text-xs font-bold text-[var(--accent)]">
+            TM
+          </div>
+          <div className="flex items-center gap-2">
+            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+            <span>{isZh ? '正在恢复登录状态…' : 'Restoring session…'}</span>
+          </div>
+        </div>
+      </div>,
+    );
+  }
+
   if (!whoami) {
     const needsSetup = setupInitialized === false;
+    const rememberMeControl = (
+      <label className="flex cursor-pointer select-none items-center gap-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]">
+        <input
+          type="checkbox"
+          data-testid="remember-me-checkbox"
+          checked={rememberMe}
+          onChange={(e) => handleToggleRemember(e.target.checked)}
+          className="h-3.5 w-3.5 accent-[#F59E0B] rounded border-[var(--border-strong)]"
+        />
+        <span>
+          {locale === 'zh'
+            ? '记住我（30 天内免重新登录）'
+            : 'Remember me (stay signed in for 30 days)'}
+        </span>
+      </label>
+    );
     return wrapWinFrame(
       <div className="apron-grid relative flex min-h-full flex-col items-center justify-center px-4 pt-16 pb-8 sm:p-6">
         <div className={`fixed ${showWinTitlebar ? 'top-12' : 'top-3 sm:top-4'} right-3 sm:right-4 z-20 flex items-center gap-2`}>
@@ -1080,6 +1175,7 @@ export function App() {
                     ? '点击下方按钮将唤起系统浏览器完成邮箱验证码登录并授权桌面客户端，适用于任意自托管 Tarmac 云端实例。'
                     : 'Opens your default browser to sign in with Email OTP and authorize this desktop client. Works with any self-hosted Tarmac server.'}
                 </p>
+                {rememberMeControl}
                 <button
                   type="submit"
                   disabled={connecting}
@@ -1115,6 +1211,7 @@ export function App() {
                     className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-2 text-center font-mono text-base tracking-[0.35em] text-[var(--ink-primary)] focus:border-[#F59E0B] focus:outline-none"
                   />
                 </label>
+                {rememberMeControl}
                 <button
                   type="submit"
                   disabled={connecting}
@@ -1148,6 +1245,7 @@ export function App() {
                     className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-2 text-[var(--ink-primary)] focus:border-[#F59E0B] focus:outline-none"
                   />
                 </label>
+                {rememberMeControl}
                 <button
                   type="submit"
                   disabled={connecting}
@@ -1195,6 +1293,8 @@ export function App() {
                   className="w-full rounded border border-[var(--border-strong)] bg-[var(--bg-apron)] px-3 py-2 font-mono text-[var(--ink-primary)] focus:border-[#F59E0B] focus:outline-none"
                 />
               </label>
+
+              {rememberMeControl}
 
               <button
                 type="submit"
@@ -1433,14 +1533,7 @@ export function App() {
                 </span>
               </div>
               <button
-                onClick={async () => {
-                  await authClient.signOut().catch(() => {});
-                  clearStoredAuth();
-                  clearCloudToken();
-                  setWhoami(null);
-                  setToken('');
-                  setOtpSentTo(null);
-                }}
+                onClick={() => void handleSignOut()}
                 className="flex w-full items-center justify-center gap-1.5 rounded border border-[var(--border-hairline)] py-1.5 text-[11px] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]"
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -1574,15 +1667,7 @@ export function App() {
                 </span>
               </div>
               <button
-                onClick={async () => {
-                  setMobileNavOpen(false);
-                  await authClient.signOut().catch(() => {});
-                  clearStoredAuth();
-                  clearCloudToken();
-                  setWhoami(null);
-                  setToken('');
-                  setOtpSentTo(null);
-                }}
+                onClick={() => void handleSignOut()}
                 className="flex w-full items-center justify-center gap-1.5 rounded border border-[var(--border-hairline)] py-1.5 text-[11px] text-[var(--ink-secondary)]"
               >
                 <LogOut className="h-3.5 w-3.5" />
