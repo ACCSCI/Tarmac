@@ -1468,6 +1468,39 @@ describe('Better Auth First-Time Setup Gate & Multi-User RBAC', () => {
     expect(clearedState.updateAvailable).toBe(false);
     expect(clearedState.pendingUpgrade).toBeNull();
 
+    // Explicit targetVersion: 'latest' dispatches once on first heartbeat, then clears on next heartbeat
+    await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/upgrade`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ targetVersion: 'latest' }),
+    });
+    const latestDispatch = (await (
+      await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${regBody.agentToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ agentVersion: TARMAC_VERSION }),
+      })
+    ).json()) as { pendingUpgrade: { targetVersion: string } | null };
+    expect(latestDispatch.pendingUpgrade?.targetVersion).toBe('latest');
+
+    await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}/heartbeat`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${regBody.agentToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ agentVersion: TARMAC_VERSION }),
+    });
+    const afterLatest = (
+      (await (await vApp.request(`http://localhost/api/v1/devices/${legacyDevId}`)).json()) as {
+        device: { pendingUpgrade: unknown };
+      }
+    ).device;
+    expect(afterLatest.pendingUpgrade).toBeNull();
+
     legacyDb.close();
   });
 });

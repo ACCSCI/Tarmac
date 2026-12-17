@@ -1782,7 +1782,8 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
         effectiveVersion && effectiveVersion.trim().length > 0
           ? currentPending.targetVersion.toLowerCase() !== 'latest'
             ? compareSemver(effectiveVersion, currentPending.targetVersion) >= 0
-            : !isAgentOutdated(effectiveVersion, TARMAC_VERSION)
+            : currentPending.status === 'in_progress' &&
+              !isAgentOutdated(effectiveVersion, TARMAC_VERSION)
           : false;
 
       if (input.upgradeResult?.status === 'failed') {

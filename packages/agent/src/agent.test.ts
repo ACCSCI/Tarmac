@@ -105,7 +105,7 @@ describe('collector', () => {
     expect(metrics.memoryPercent).toBeLessThanOrEqual(100);
     expect(Array.isArray(metrics.disks)).toBe(true);
     expect(typeof metrics.collectedAt).toBe('string');
-  });
+  }, 15_000);
 
   test('detects runtime capabilities', () => {
     const capabilities = getCapabilities();

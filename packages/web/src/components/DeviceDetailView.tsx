@@ -49,6 +49,20 @@ interface DeviceDetailViewProps {
   onNotify: (msg: string) => void;
 }
 
+const HEARTBEAT_INTERVAL_SEC: Record<PerformanceProfile, number> = {
+  full: 10,
+  standard: 30,
+  eco: 60,
+};
+
+function formatUpgradeTarget(version: string, zh: boolean): string {
+  const clean = version.trim();
+  if (!clean || clean.toLowerCase() === 'latest') {
+    return zh ? '最新版本 (latest)' : 'latest release';
+  }
+  return `v${clean.replace(/^v/i, '')}`;
+}
+
 function formatUptime(seconds?: number): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—';
   const total = Math.floor(seconds);
@@ -89,8 +103,25 @@ export function DeviceDetailView({
   const [refreshing, setRefreshing] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
   const [cancelingUpgrade, setCancelingUpgrade] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [portQuery, setPortQuery] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const upgradingActive =
+    device.pendingUpgrade?.status === 'queued' || device.pendingUpgrade?.status === 'in_progress';
+
+  useEffect(() => {
+    if (!upgradingActive) return;
+    setNowTick(Date.now());
+    const secTimer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    const pollTimer = window.setInterval(() => {
+      void onRefresh();
+    }, 5000);
+    return () => {
+      window.clearInterval(secTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, [upgradingActive, onRefresh]);
 
   useEffect(() => {
     setName(device.name);
@@ -299,6 +330,7 @@ export function DeviceDetailView({
               {device.agentVersion ? (
                 <span className="rounded bg-[var(--bg-panel-elevated)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
                   Agent v{device.agentVersion}
+                  {!device.updateAvailable && !pendingUpgrade ? (zh ? ' · 最新' : ' · Up to date') : ''}
                 </span>
               ) : null}
               {device.updateAvailable ? (
@@ -335,16 +367,6 @@ export function DeviceDetailView({
               >
                 <ArrowUpCircle className="h-3.5 w-3.5" />
                 {upgrading ? (zh ? '下发中…' : 'Queueing…') : zh ? '升级 Agent' : 'Upgrade Agent'}
-              </button>
-            ) : !device.updateAvailable && device.supportsSelfUpdate && !isUpgradingState ? (
-              <button
-                type="button"
-                disabled={upgrading}
-                onClick={() => void handleTriggerUpgrade('latest')}
-                className="inline-flex items-center gap-1.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-              >
-                <ArrowUpCircle className="h-3.5 w-3.5" />
-                {upgrading ? (zh ? '下发中…' : 'Queueing…') : zh ? '拉取最新 Agent' : 'Pull Latest Agent'}
               </button>
             ) : null}
             <button
@@ -385,23 +407,49 @@ export function DeviceDetailView({
                 {zh ? 'Agent 版本与远程升级' : 'Agent Version & Remote Upgrade'}
               </div>
               <p className="text-xs text-[var(--ink-secondary)]">
-                {pendingUpgrade?.status === 'queued'
-                  ? zh
-                    ? `已排队升级到 v${pendingUpgrade.targetVersion}，等待受控端下次心跳拉取并重启…`
-                    : `Queued upgrade to v${pendingUpgrade.targetVersion}; waiting for next agent heartbeat…`
-                  : pendingUpgrade?.status === 'in_progress'
-                    ? zh
-                      ? `受控端正在下载并替换新版 Agent（v${pendingUpgrade.targetVersion}），完成后将自动上线。`
-                      : `Agent is downloading and swapping to v${pendingUpgrade.targetVersion}; it will reconnect shortly.`
-                    : pendingUpgrade?.status === 'failed'
-                      ? `${zh ? '升级失败：' : 'Upgrade failed: '}${pendingUpgrade.error || 'Unknown error'}`
-                      : device.supportsSelfUpdate
+                {(() => {
+                  const intervalSec = HEARTBEAT_INTERVAL_SEC[device.profile] ?? 30;
+                  const lastSeenMs = device.lastSeenAt ? Date.parse(device.lastSeenAt) : NaN;
+                  const remainingSec = Number.isFinite(lastSeenMs)
+                    ? Math.max(0, Math.ceil((lastSeenMs + intervalSec * 1000 - nowTick) / 1000))
+                    : null;
+                  const targetLabel = pendingUpgrade ? formatUpgradeTarget(pendingUpgrade.targetVersion, zh) : '';
+
+                  if (pendingUpgrade?.status === 'queued') {
+                    if (device.status !== 'online') {
+                      return zh
+                        ? `已排队升级到 ${targetLabel}，将在设备重新上线后的首次心跳自动拉取并重启（当前状态每 5 秒自动刷新）。`
+                        : `Queued upgrade to ${targetLabel}; it will run on the first heartbeat after reconnection (auto-refreshing every 5s).`;
+                    }
+                    const etaText =
+                      remainingSec != null && remainingSec > 0
                         ? zh
-                          ? `当前受控端版本为 v${device.agentVersion}，控制面版本为 v${targetVersion}，支持心跳通道远程一键升级。`
-                          : `Agent is running v${device.agentVersion} (control plane v${targetVersion}). Supports one-click remote self-update.`
+                          ? `预计约 ${remainingSec} 秒内`
+                          : `est. in ~${remainingSec}s`
                         : zh
-                          ? `当前受控端为 v${device.agentVersion}（低于 v0.2.2，尚无云端自更新端点）。使用下方 CLI 一键命令即可升级到 v${targetVersion}，之后便可直接面板一键升级。`
-                          : `Agent v${device.agentVersion} predates v0.2.2 self-update. Run the one-time CLI or shell command below to upgrade to v${targetVersion}.`}
+                          ? '即将到达'
+                          : 'imminent';
+                    return zh
+                      ? `已排队升级到 ${targetLabel}，等待下次心跳拉取并重启（profile: ${device.profile}，每 ${intervalSec}s 一次，${etaText}，页面每 5s 自动刷新）…`
+                      : `Queued upgrade to ${targetLabel}; waiting for next heartbeat (profile: ${device.profile}, every ${intervalSec}s, ${etaText}, auto-refreshing every 5s)…`;
+                  }
+                  if (pendingUpgrade?.status === 'in_progress') {
+                    return zh
+                      ? `受控端正在下载并替换新版 Agent（${targetLabel}），完成后将自动上线（每 5s 自动刷新）…`
+                      : `Agent is downloading and swapping to ${targetLabel}; it will reconnect shortly (auto-refreshing every 5s)…`;
+                  }
+                  if (pendingUpgrade?.status === 'failed') {
+                    return `${zh ? '升级失败：' : 'Upgrade failed: '}${pendingUpgrade.error || 'Unknown error'}`;
+                  }
+                  if (device.supportsSelfUpdate) {
+                    return zh
+                      ? `当前受控端版本为 v${device.agentVersion}，控制面版本为 v${targetVersion}，支持心跳通道远程一键升级。`
+                      : `Agent is running v${device.agentVersion} (control plane v${targetVersion}). Supports one-click remote self-update.`;
+                  }
+                  return zh
+                    ? `当前受控端为 v${device.agentVersion}（低于 v0.2.2，尚无云端自更新端点）。使用下方 CLI 一键命令即可升级到 v${targetVersion}，之后便可直接面板一键升级。`
+                    : `Agent v${device.agentVersion} predates v0.2.2 self-update. Run the one-time CLI or shell command below to upgrade to v${targetVersion}.`;
+                })()}
               </p>
             </div>
 
