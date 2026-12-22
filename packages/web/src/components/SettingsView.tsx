@@ -13,6 +13,7 @@ import {
   Smartphone,
   Sun,
 } from 'lucide-react';
+import type { TarmacApi } from '../api.ts';
 import type { Locale } from '../i18n.ts';
 import {
   normalizeCloudUrl,
@@ -23,6 +24,7 @@ import {
 } from '../desktop.ts';
 import { ToggleSwitch } from './Primitives.tsx';
 import { CliSkillInstaller } from './CliSkillInstaller.tsx';
+import { AiConnectPromptCard } from './AiConnectPromptCard.tsx';
 import {
   DEFAULT_RELEASE_REPO,
   TARMAC_VERSION,
@@ -45,6 +47,7 @@ interface ReleaseInfo {
 }
 
 interface SettingsViewProps {
+  api: TarmacApi;
   locale: Locale;
   theme: 'dark' | 'light';
   isDesktop: boolean;
@@ -64,10 +67,12 @@ interface SettingsViewProps {
   onSwitchMode: (mode: AppMode, explicitCloudUrl?: string) => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
+  onDeviceCreated?: () => void;
   onNotify: (msg: string) => void;
 }
 
 export function SettingsView({
+  api,
   locale,
   theme,
   isDesktop,
@@ -87,6 +92,7 @@ export function SettingsView({
   onSwitchMode,
   canInstallPwa = false,
   onInstallPwa,
+  onDeviceCreated,
   onNotify,
 }: SettingsViewProps) {
   const isZh = locale === 'zh';
@@ -367,26 +373,49 @@ export function SettingsView({
       </section>
 
       {/* CLI & AI Agent Skill */}
-      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-5 space-y-4">
+      <section className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-5 space-y-5">
         <div>
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            {isZh ? 'CLI 工具与 AI Agent Skill' : 'CLI & AI Agent Skill'}
+            {isZh ? 'AI 一键接入提示词（按角色隔离）' : 'AI Quick-Connect Prompts (Role-Separated)'}
           </h3>
           <p className="mt-1 text-xs text-[var(--ink-secondary)]">
             {isZh
-              ? '让终端与 Claude Code / Cursor / Codex / Antigravity 等本机 Agent 自动识别并调用 Tarmac。'
-              : 'Equip your terminal and local AI coding agents (Claude Code, Cursor, Codex, Antigravity) with Tarmac CLI & global Skill.'}
+              ? '切换「仅控制端 / 仅被控端 / 双向节点」，一键复制发给 Claude Code、Cursor、Codex 或 Antigravity 自动安装并连上当前控制面。'
+              : 'Pick Controller Only, Managed Host Only, or Both to copy a self-contained setup prompt for your AI coding agent.'}
           </p>
         </div>
-        <CliSkillInstaller
-          locale={locale}
+        <AiConnectPromptCard
+          api={api}
+          apiBaseUrl={baseUrl}
+          savedCloudUrl={cloudUrlInput}
+          isLocalMode={isDesktop && appMode === 'local'}
           isDesktop={isDesktop}
-          platform={platform}
-          activeProfile={appMode === 'local' ? 'local' : 'cloud'}
-          activeUrl={baseUrl}
-          activeToken={activeToken}
+          locale={locale}
           onNotify={onNotify}
+          onDeviceCreated={onDeviceCreated}
         />
+
+        <div className="border-t border-[var(--border-hairline)] pt-4 space-y-3">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              {isZh ? '本机 CLI 工具与 AI Agent Skill' : 'Local CLI & AI Agent Skill'}
+            </h3>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+              {isZh
+                ? '让终端与本机 Agent 自动识别并调用 Tarmac。'
+                : 'Equip your terminal and local AI coding agents with Tarmac CLI & global Skill.'}
+            </p>
+          </div>
+          <CliSkillInstaller
+            locale={locale}
+            isDesktop={isDesktop}
+            platform={platform}
+            activeProfile={appMode === 'local' ? 'local' : 'cloud'}
+            activeUrl={baseUrl}
+            activeToken={activeToken}
+            onNotify={onNotify}
+          />
+        </div>
       </section>
 
       {/* About & Updates */}

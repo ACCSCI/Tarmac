@@ -1,17 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { Bot, Check, Copy, Cpu, Download, KeyRound, Terminal, X } from 'lucide-react';
+import { Bot, Check, Copy, Cpu, Download, KeyRound, Sparkles, Terminal, X } from 'lucide-react';
 import type { SecretAccessMode, TokenAction } from '@tarmac/shared';
 import type { TarmacApi } from '../api.ts';
 import { configureCliProfile, type DesktopPlatform } from '../desktop.ts';
 import { CliSkillInstaller } from './CliSkillInstaller.tsx';
+import { AiConnectPromptCard } from './AiConnectPromptCard.tsx';
 
 const ALL_ACTIONS: TokenAction[] = ['read', 'deploy', 'exec', 'restart', 'task', 'fs'];
 
-type SnippetTab = 'install' | 'cli' | 'mcp' | 'agent';
+type SnippetTab = 'prompt' | 'install' | 'cli' | 'mcp' | 'agent';
 
 export function IssueTokenModal({
   api,
   apiBaseUrl,
+  savedCloudUrl,
   locale = 'zh',
   isLocalMode = false,
   isDesktop = false,
@@ -22,6 +24,7 @@ export function IssueTokenModal({
 }: {
   api: TarmacApi;
   apiBaseUrl: string;
+  savedCloudUrl?: string;
   locale?: 'zh' | 'en';
   isLocalMode?: boolean;
   isDesktop?: boolean;
@@ -42,7 +45,7 @@ export function IssueTokenModal({
   const [error, setError] = useState<string | null>(null);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [localGuideMode, setLocalGuideMode] = useState(false);
-  const [activeTab, setActiveTab] = useState<SnippetTab>('cli');
+  const [activeTab, setActiveTab] = useState<SnippetTab>('prompt');
   const [copiedTab, setCopiedTab] = useState<SnippetTab | null>(null);
   const [writingConfig, setWritingConfig] = useState(false);
 
@@ -74,7 +77,7 @@ export function IssueTokenModal({
       });
       setIssuedToken(res.plainToken);
       setLocalGuideMode(false);
-      setActiveTab('cli');
+      setActiveTab('prompt');
       onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -148,7 +151,7 @@ export function IssueTokenModal({
           '  3. Check runtime output with `tarmac services logs <deviceId>/<serviceName> --tail 200 --json`.',
         ].join('\n');
 
-    return { install: '', cli, mcp, agent };
+    return { prompt: '', install: '', cli, mcp, agent };
   }, [effectiveUrl, isZh, issuedToken, profileName, serverKey]);
 
   const activeSnippet = snippets[activeTab];
@@ -202,6 +205,18 @@ export function IssueTokenModal({
             <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-hairline)] pb-2">
               <button
                 type="button"
+                onClick={() => setActiveTab('prompt')}
+                className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
+                  activeTab === 'prompt'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'bg-[var(--bg-apron)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {isZh ? 'AI 一键接入提示词' : 'AI Connect Prompt'}
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('install')}
                 className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
                   activeTab === 'install'
@@ -250,7 +265,21 @@ export function IssueTokenModal({
               </button>
             </div>
 
-            {activeTab === 'install' ? (
+            {activeTab === 'prompt' ? (
+              <div className="max-h-[58vh] overflow-y-auto pr-1">
+                <AiConnectPromptCard
+                  api={api}
+                  apiBaseUrl={effectiveUrl}
+                  savedCloudUrl={savedCloudUrl}
+                  isLocalMode={isLocalMode}
+                  isDesktop={isDesktop}
+                  issuedToken={issuedToken}
+                  locale={locale}
+                  onNotify={onNotify}
+                  onDeviceCreated={onCreated}
+                />
+              </div>
+            ) : activeTab === 'install' ? (
               <CliSkillInstaller
                 compact
                 locale={locale}
@@ -335,7 +364,7 @@ export function IssueTokenModal({
                         : 'Save to Local CLI Config (1-Click)'}
                   </button>
                 ) : null}
-                {activeTab !== 'install' ? (
+                {activeTab !== 'install' && activeTab !== 'prompt' ? (
                   <button
                     type="button"
                     onClick={copyActiveSnippet}
@@ -383,7 +412,7 @@ export function IssueTokenModal({
                   type="button"
                   onClick={() => {
                     setLocalGuideMode(true);
-                    setActiveTab('install');
+                    setActiveTab('prompt');
                   }}
                   className="shrink-0 rounded border border-emerald-500/40 bg-[var(--bg-panel)] px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-500/15 dark:text-emerald-300"
                 >
@@ -406,7 +435,7 @@ export function IssueTokenModal({
                   type="button"
                   onClick={() => {
                     setLocalGuideMode(true);
-                    setActiveTab('install');
+                    setActiveTab('prompt');
                   }}
                   className="shrink-0 rounded border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 font-medium text-[var(--ink-primary)] hover:border-[#F59E0B]"
                 >

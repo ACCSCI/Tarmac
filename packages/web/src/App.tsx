@@ -28,6 +28,7 @@ import {
   Server,
   Settings,
   Shield,
+  Sparkles,
   Square,
   Sun,
   Terminal,
@@ -59,6 +60,7 @@ import {
 import { MetricBar, StatusBadge, ToggleSwitch } from './components/Primitives.tsx';
 import { IssueTokenModal } from './components/IssueTokenModal.tsx';
 import { AddDeviceModal } from './components/AddDeviceModal.tsx';
+import { AiConnectPromptCard } from './components/AiConnectPromptCard.tsx';
 import { AuthorizeDeviceView } from './components/AuthorizeDeviceView.tsx';
 import { SpotlightTour } from './components/SpotlightTour.tsx';
 import { SettingsView, APP_VERSION } from './components/SettingsView.tsx';
@@ -254,6 +256,7 @@ export function App() {
 
   const [showIssueToken, setShowIssueToken] = useState(false);
   const [showAddDevice, setShowAddDevice] = useState(false);
+  const [showAiConnect, setShowAiConnect] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [authorizeCode, setAuthorizeCode] = useState<string | null>(() => {
     if (window.location.pathname === '/authorize') {
@@ -1923,6 +1926,14 @@ export function App() {
               {t.strip.refresh}
             </button>
             <button
+              type="button"
+              onClick={() => setShowAiConnect(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-[#F59E0B]/40 bg-[var(--accent-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--accent-text)] hover:border-[#F59E0B]"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {locale === 'zh' ? 'AI 一键接入' : 'AI Quick-Connect'}
+            </button>
+            <button
               data-tour="add-device"
               onClick={() => setShowAddDevice(true)}
               className="inline-flex items-center gap-1.5 rounded border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[#4B5563]"
@@ -2100,6 +2111,14 @@ export function App() {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setShowAiConnect(true)}
+                        className="inline-flex items-center gap-1.5 rounded border border-[#F59E0B]/45 bg-[var(--accent-soft)] px-3 py-1.5 font-medium text-[var(--accent-text)] hover:border-[#F59E0B]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {locale === 'zh' ? '复制 AI 一键接入提示词' : 'Copy AI Connect Prompt'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setShowAddDevice(true)}
@@ -3576,6 +3595,7 @@ export function App() {
 
           {!activeDetail && tab === 'settings' ? (
             <SettingsView
+              api={api}
               locale={locale}
               theme={theme}
               isDesktop={desktop}
@@ -3595,6 +3615,7 @@ export function App() {
               onSwitchMode={(mode, url) => void activateMode(mode, url)}
               canInstallPwa={!desktop && !isStandalone}
               onInstallPwa={() => void handleInstallClick()}
+              onDeviceCreated={() => void refreshAll()}
               onNotify={notify}
             />
           ) : null}
@@ -3648,6 +3669,7 @@ export function App() {
         <IssueTokenModal
           api={api}
           apiBaseUrl={baseUrl}
+          savedCloudUrl={cloudUrlInput}
           locale={locale}
           isLocalMode={isLocalMode}
           isDesktop={desktop}
@@ -3656,6 +3678,40 @@ export function App() {
           onClose={() => setShowIssueToken(false)}
           onCreated={() => void refreshAll()}
         />
+      ) : null}
+
+      {showAiConnect ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-2xl rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-sm font-semibold tracking-tight">
+                  {locale === 'zh' ? 'AI 一键接入提示词' : 'AI Quick-Connect Prompts'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAiConnect(false)}
+                className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="max-h-[80vh] overflow-y-auto p-5">
+              <AiConnectPromptCard
+                api={api}
+                apiBaseUrl={baseUrl}
+                savedCloudUrl={cloudUrlInput}
+                isLocalMode={isLocalMode}
+                isDesktop={desktop}
+                locale={locale}
+                onNotify={notify}
+                onDeviceCreated={() => void refreshAll()}
+              />
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {showAddDevice ? (

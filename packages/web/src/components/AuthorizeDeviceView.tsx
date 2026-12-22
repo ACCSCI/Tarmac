@@ -21,7 +21,7 @@ export function AuthorizeDeviceView({
     expiresAt: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<'full' | 'scoped'>('full');
+  const [mode, setMode] = useState<'full' | 'scoped' | 'readonly'>('full');
   const [submitting, setSubmitting] = useState(false);
   const [resultStatus, setResultStatus] = useState<string | null>(null);
 
@@ -50,13 +50,21 @@ export function AuthorizeDeviceView({
               secretMode: 'write' as const,
               secretScopes: ['*'],
             }
-          : {
-              isFullAdmin: false,
-              devices: ['*'],
-              actions: ['read' as const, 'deploy' as const, 'exec' as const, 'restart' as const, 'task' as const, 'fs' as const],
-              secretMode: 'inject_only' as const,
-              secretScopes: ['*'],
-            };
+          : mode === 'scoped'
+            ? {
+                isFullAdmin: false,
+                devices: ['*'],
+                actions: ['read' as const, 'deploy' as const, 'exec' as const, 'restart' as const, 'task' as const, 'fs' as const],
+                secretMode: 'inject_only' as const,
+                secretScopes: ['*'],
+              }
+            : {
+                isFullAdmin: false,
+                devices: ['*'],
+                actions: ['read' as const],
+                secretMode: 'none' as const,
+                secretScopes: [],
+              };
       const res = await api.approveDeviceAuth({
         userCode: info.userCode,
         decision,
@@ -173,6 +181,23 @@ export function AuthorizeDeviceView({
                       </div>
                       <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                         {isZh ? '允许部署/执行/重启，但禁止直读密码本明文。' : 'Can deploy/exec/restart, cannot read plaintext secrets.'}
+                      </div>
+                    </div>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded border border-[var(--border-hairline)] bg-[var(--bg-apron)] p-3">
+                    <input
+                      type="radio"
+                      name="auth-mode"
+                      checked={mode === 'readonly'}
+                      onChange={() => setMode('readonly')}
+                      className="mt-0.5 accent-[#F59E0B]"
+                    />
+                    <div>
+                      <div className="font-medium text-[var(--ink-primary)]">
+                        {isZh ? '只读观测（Read-Only）' : 'Read-Only Observer'}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                        {isZh ? '仅可查看设备、端口与日志，不能执行命令或访问密码本。' : 'View devices, ports, and logs only. No exec or secrets access.'}
                       </div>
                     </div>
                   </label>
