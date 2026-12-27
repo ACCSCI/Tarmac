@@ -1,4 +1,4 @@
-export const TARMAC_VERSION = '0.2.2';
+export const TARMAC_VERSION = '0.2.3';
 export const MIN_SELF_UPDATE_AGENT_VERSION = '0.2.2';
 export const DEFAULT_RELEASE_REPO = 'ACCSCI/Tarmac';
 

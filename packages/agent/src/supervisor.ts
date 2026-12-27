@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mkdir, appendFile, writeFile } from 'node:fs/promises';
+import { mkdir, appendFile, readFile, writeFile } from 'node:fs/promises';
 import type {
   AgentDeployServiceRequest,
   DeviceEventType,
@@ -12,6 +12,7 @@ import type {
 const RING_BUFFER_SIZE = 1000;
 const DEFAULT_BASE_BACKOFF_MS = 1000;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
+const DEFAULT_HEALTHY_RESET_MS = 5 * 60 * 1000;
 
 export type ServiceEventType = Extract<
   DeviceEventType,
@@ -42,6 +43,7 @@ export interface ServiceSupervisorOptions {
   onEvent?: (event: ServiceSupervisorEvent) => void;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
+  healthyResetMs?: number;
 }
 
 export interface ServiceLogs {
@@ -62,6 +64,8 @@ interface ManagedService {
   child?: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
   healthTimer?: ReturnType<typeof setInterval>;
   recoverTimer?: ReturnType<typeof setTimeout>;
+  healthyResetTimer?: ReturnType<typeof setTimeout>;
+  healthySince?: number;
   consecutiveFailures: number;
   stopping: boolean;
   recovering: boolean;
@@ -240,6 +244,7 @@ export class ServiceSupervisor {
   private readonly onEvent?: (event: ServiceSupervisorEvent) => void;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly healthyResetMs: number;
   private readonly services = new Map<string, ManagedService>();
   private dirsReady?: Promise<void>;
   private shuttingDown = false;
@@ -254,6 +259,15 @@ export class ServiceSupervisor {
     this.onEvent = options.onEvent;
     this.baseBackoffMs = options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
     this.maxBackoffMs = options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+    const envResetSec = Number(process.env.TARMAC_HEALTHY_RESET_SECONDS ?? '');
+    const defaultResetMs =
+      Number.isFinite(envResetSec) && envResetSec > 0
+        ? Math.round(envResetSec * 1000)
+        : DEFAULT_HEALTHY_RESET_MS;
+    this.healthyResetMs =
+      options.healthyResetMs !== undefined
+        ? Math.max(100, options.healthyResetMs)
+        : defaultResetMs;
   }
 
   private ensureDirs(): Promise<void> {
@@ -593,8 +607,10 @@ export class ServiceSupervisor {
         record.lastError = null;
         if (record.recovering) this.markRecovered(record);
       }
+      this.markHealthy(record);
       return;
     }
+    this.clearHealthy(record);
     record.consecutiveFailures += 1;
     const threshold = Math.max(1, this.healthCheck(record).failureThreshold);
     if (record.consecutiveFailures < threshold) return;
@@ -604,6 +620,7 @@ export class ServiceSupervisor {
 
   private handleFailure(record: ManagedService, reason: string): void {
     if (record.stopping || this.shuttingDown) return;
+    this.clearHealthy(record);
     record.lastError = reason;
     if (record.recoverTimer !== undefined) return;
 
@@ -650,6 +667,7 @@ export class ServiceSupervisor {
         record.healthStatus = 'healthy';
         record.lastError = null;
         this.markRecovered(record);
+        this.markHealthy(record);
       } else {
         record.healthStatus = 'starting';
       }
@@ -662,6 +680,35 @@ export class ServiceSupervisor {
       } else {
         this.scheduleRecovery(record);
       }
+    }
+  }
+
+  private markHealthy(record: ManagedService): void {
+    if (record.stopping || this.shuttingDown) return;
+    if (record.healthySince === undefined) {
+      record.healthySince = Date.now();
+    }
+    if (record.restartCount > 0 && record.healthyResetTimer === undefined) {
+      const elapsed = Date.now() - record.healthySince;
+      const waitMs = Math.max(100, this.healthyResetMs - elapsed);
+      record.healthyResetTimer = setTimeout(() => {
+        record.healthyResetTimer = undefined;
+        if (record.stopping || this.shuttingDown || record.healthStatus !== 'healthy') {
+          return;
+        }
+        record.restartCount = 0;
+        record.downNotified = false;
+        record.exhaustedNotified = false;
+        void this.persist().catch(() => undefined);
+      }, waitMs);
+    }
+  }
+
+  private clearHealthy(record: ManagedService): void {
+    record.healthySince = undefined;
+    if (record.healthyResetTimer !== undefined) {
+      clearTimeout(record.healthyResetTimer);
+      record.healthyResetTimer = undefined;
     }
   }
 
@@ -714,12 +761,36 @@ export class ServiceSupervisor {
     const healthy = await this.checkOnce(record);
     if (healthy) {
       record.healthStatus = 'healthy';
+      this.markHealthy(record);
     } else {
       record.healthStatus = 'starting';
     }
     this.startHealthMonitor(record);
     await this.persist();
     return this.snapshot(record);
+  }
+
+  async reconcileDesiredServices(specs: AgentDeployServiceRequest[]): Promise<{
+    deployed: string[];
+    skipped: string[];
+    failed: Array<{ name: string; error: string }>;
+  }> {
+    const deployed: string[] = [];
+    const skipped: string[] = [];
+    const failed: Array<{ name: string; error: string }> = [];
+    for (const spec of specs) {
+      if (this.services.has(spec.name)) {
+        skipped.push(spec.name);
+        continue;
+      }
+      try {
+        await this.deploy(spec);
+        deployed.push(spec.name);
+      } catch (error) {
+        failed.push({ name: spec.name, error: errorText(error) });
+      }
+    }
+    return { deployed, skipped, failed };
   }
 
   async action(name: string, action: ServiceAction): Promise<ServiceSnapshot> {
@@ -753,6 +824,7 @@ export class ServiceSupervisor {
 
   private async stopManaged(record: ManagedService): Promise<void> {
     record.stopping = true;
+    this.clearHealthy(record);
     this.stopHealthMonitor(record);
     if (record.recoverTimer !== undefined) {
       clearTimeout(record.recoverTimer);
@@ -813,11 +885,24 @@ export class ServiceSupervisor {
   }
 
   async getLogs(name: string, tail = 200): Promise<ServiceLogs> {
-    const record = this.services.get(name);
-    if (!record) throw new Error(`Service not found: ${name}`);
     const count = Number.isFinite(tail)
       ? Math.max(1, Math.min(RING_BUFFER_SIZE, Math.trunc(tail)))
       : 200;
+    const record = this.services.get(name);
+    if (!record) {
+      const diskPath = join(this.logsDir, `${sanitizeFileName(name)}.log`);
+      try {
+        const content = await readFile(diskPath, 'utf8');
+        const allLines = content.split(/\r?\n/);
+        if (allLines.length > 0 && allLines[allLines.length - 1] === '') {
+          allLines.pop();
+        }
+        const lines = allLines.slice(-count);
+        return { name, lines, text: lines.join('\n') };
+      } catch {
+        throw new Error(`Service not found: ${name}`);
+      }
+    }
     if (record.spec.runner !== 'process') {
       await this.captureExternalLogs(record, count);
     }
@@ -835,7 +920,8 @@ export class ServiceSupervisor {
       pid: record.pid ?? null,
       restartCount: record.restartCount,
       lastError: record.lastError,
-      spec: record.spec,
+      // Never write decrypted Vault secrets to disk.
+      spec: { ...record.spec, env: {} },
     }));
     await writeFile(this.servicesFile, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
   }

@@ -21,6 +21,7 @@ const SCHEMA_STATEMENTS: string[] = [
     metrics_json TEXT,
     ports_json TEXT NOT NULL DEFAULT '[]',
     agent_version TEXT,
+    agent_boot_id TEXT,
     pending_upgrade_json TEXT,
     notes TEXT,
     last_seen_at TEXT,
@@ -210,5 +211,8 @@ export async function createTables(db: SqlDriver): Promise<void> {
   }
   if (!colNames.has('pending_upgrade_json')) {
     await db.exec('ALTER TABLE devices ADD COLUMN pending_upgrade_json TEXT');
+  }
+  if (!colNames.has('agent_boot_id')) {
+    await db.exec('ALTER TABLE devices ADD COLUMN agent_boot_id TEXT');
   }
 }

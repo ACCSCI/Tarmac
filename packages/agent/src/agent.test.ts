@@ -537,6 +537,91 @@ describe('ServiceSupervisor', () => {
     }
   });
 
+  test('reconciles desired process services, strips env on disk, falls back to disk logs, and resets restartCount after healthy uptime', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-rehydrate-'));
+    const supervisor = new ServiceSupervisor({
+      stateDir,
+      baseBackoffMs: 100,
+      healthyResetMs: 250,
+    });
+    try {
+      const summary1 = await supervisor.reconcileDesiredServices([
+        {
+          name: 'svc-rehydrate',
+          runner: 'process',
+          command: `bun -e "console.log('secret=' + (process.env.TOP_SECRET || '')); setInterval(() => {}, 1000)"`,
+          ports: [],
+          env: { TOP_SECRET: 'never-write-to-disk' },
+          autoRecover: true,
+          maxRestarts: 5,
+          alertOnDown: true,
+          healthCheck: {
+            type: 'process',
+            intervalSeconds: 1,
+            timeoutSeconds: 2,
+            failureThreshold: 1,
+          },
+        },
+      ]);
+      expect(summary1.deployed).toEqual(['svc-rehydrate']);
+      expect(summary1.failed).toEqual([]);
+
+      await waitFor(async () => {
+        const logs = await supervisor.getLogs('svc-rehydrate', 20);
+        return logs.text.includes('secret=never-write-to-disk');
+      });
+
+      // Verify decrypted env is NEVER persisted to services.json
+      const persisted = await readFile(join(stateDir, 'services.json'), 'utf8');
+      expect(persisted).not.toContain('never-write-to-disk');
+
+      // Second reconcile skips already-running service
+      const summary2 = await supervisor.reconcileDesiredServices([
+        {
+          name: 'svc-rehydrate',
+          runner: 'process',
+          command: liveServiceCommand(),
+          ports: [],
+          env: {},
+          autoRecover: true,
+          maxRestarts: 5,
+          alertOnDown: true,
+          healthCheck: {
+            type: 'process',
+            intervalSeconds: 1,
+            timeoutSeconds: 2,
+            failureThreshold: 1,
+          },
+        },
+      ]);
+      expect(summary2.skipped).toEqual(['svc-rehydrate']);
+      expect(summary2.deployed).toEqual([]);
+
+      // Trigger one crash/recovery and confirm restartCount resets after healthyResetMs
+      const before = supervisor.listSnapshots().find((s) => s.name === 'svc-rehydrate');
+      await killProcessTree(before!.pid!);
+      const restarted = await waitFor(() => {
+        const curr = supervisor.listSnapshots().find((s) => s.name === 'svc-rehydrate');
+        return curr !== undefined && curr.restartCount >= 1 && curr.healthStatus === 'healthy';
+      }, 15_000);
+      expect(restarted).toBe(true);
+
+      const resetDone = await waitFor(() => {
+        const curr = supervisor.listSnapshots().find((s) => s.name === 'svc-rehydrate');
+        return curr !== undefined && curr.restartCount === 0 && curr.healthStatus === 'healthy';
+      }, 5_000);
+      expect(resetDone).toBe(true);
+    } finally {
+      await supervisor.shutdown();
+    }
+
+    // Fresh supervisor instance after restart can still read persisted disk logs
+    const freshSupervisor = new ServiceSupervisor({ stateDir });
+    const diskLogs = await freshSupervisor.getLogs('svc-rehydrate', 20);
+    expect(diskLogs.text).toContain('secret=never-write-to-disk');
+    await rm(stateDir, { recursive: true, force: true });
+  }, 20_000);
+
   test('emits service.down without restarting when autoRecover is false', async () => {
     const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-supervisor-'));
     const events: ServiceSupervisorEvent[] = [];

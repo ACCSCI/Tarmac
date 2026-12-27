@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import {
+  AgentDeployServiceRequestSchema,
   TARMAC_VERSION,
   buildReleaseArchiveUrl,
   type AgentDeployServiceRequest,
@@ -350,12 +351,72 @@ export class TarmacClient {
   }
 }
 
+/** Return true for Tailscale (100.64.0.0/10), RFC1918, loopback, link-local, .local, or .ts.net hosts. */
+export function isPrivateOrTailscaleHost(rawHostname: string): boolean {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.ts.net') ||
+    host === '::1'
+  ) {
+    return true;
+  }
+  if (/^f[cd][0-9a-f]{0,2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host)) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+/** Return true when a direct Agent URL should bypass HTTP_PROXY/HTTPS_PROXY by default. */
+export function shouldBypassProxyForUrl(rawUrl: string): boolean {
+  if (process.env.TARMAC_DIRECT_USE_PROXY === '1') return false;
+  try {
+    return isPrivateOrTailscaleHost(new URL(rawUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function appendNoProxyHost(current: string | undefined, host: string): string {
+  const entries = (current ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (!entries.some((entry) => entry.toLowerCase() === host.toLowerCase())) {
+    entries.push(host);
+  }
+  return entries.join(',');
+}
+
+/** Add private/Tailscale directUrl hostname to NO_PROXY/no_proxy before Bun fetch. */
+export function ensureNoProxyForDirectUrl(rawUrl: string): boolean {
+  if (!shouldBypassProxyForUrl(rawUrl)) return false;
+  const host = new URL(rawUrl).hostname.replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  process.env.NO_PROXY = appendNoProxyHost(process.env.NO_PROXY, host);
+  process.env.no_proxy = appendNoProxyHost(process.env.no_proxy, host);
+  return true;
+}
+
 export async function directExec(
   directUrl: string,
   ticket: string,
   request: AgentExecRequest,
 ): Promise<DirectExecResult> {
   const base = directUrl.replace(/\/+$/, '');
+  ensureNoProxyForDirectUrl(base);
   let response: Response;
   try {
     response = await fetch(`${base}/exec`, {
@@ -404,6 +465,7 @@ async function directRequest<T>(
   body?: unknown,
 ): Promise<T> {
   const base = directUrl.replace(/\/+$/, '');
+  ensureNoProxyForDirectUrl(base);
   const headers: Record<string, string> = { 'X-Tarmac-Ticket': ticket };
   if (body !== undefined) headers['content-type'] = 'application/json';
 
@@ -471,6 +533,96 @@ export function directServiceAction(
     ticket,
     { action },
   );
+}
+
+/** Run start/stop/restart on Agent; on 404 for start/restart, auto-redeploy stored spec + Vault secrets from Core. */
+export async function serviceActionWithFallback(
+  client: TarmacClient,
+  options: { deviceId: string; serviceName: string; action: 'start' | 'stop' | 'restart' },
+): Promise<ServiceDeployResult & { redeployedFromCore?: boolean }> {
+  const { deviceId, serviceName, action } = options;
+  const ticket = await client.issueTicket({
+    deviceId,
+    action: 'restart',
+    secretRefs: [],
+    ttlSeconds: 60,
+  });
+  if (!ticket || typeof ticket.ticket !== 'string' || typeof ticket.directUrl !== 'string') {
+    throw new TarmacApiError(500, 'Core returned an invalid ticket response');
+  }
+
+  try {
+    return await directServiceAction(ticket.directUrl, ticket.ticket, serviceName, action);
+  } catch (err) {
+    if (action === 'stop' || !(err instanceof TarmacApiError) || err.status !== 404) {
+      throw err;
+    }
+    const rawList = await client.listServices(deviceId);
+    const list = Array.isArray(rawList)
+      ? rawList
+      : rawList && typeof rawList === 'object' && Array.isArray((rawList as Record<string, unknown>).services)
+        ? ((rawList as Record<string, unknown>).services as unknown[])
+        : [];
+    const match = list.find((entry) => {
+      if (!entry || typeof entry !== 'object') return false;
+      const rec = entry as Record<string, unknown>;
+      return rec.name === serviceName || rec.id === serviceName;
+    }) as Record<string, unknown> | undefined;
+    if (!match) throw err;
+
+    const runner = typeof match.runner === 'string' ? match.runner : 'process';
+    const command = typeof match.command === 'string' && match.command.trim() ? match.command : undefined;
+    const unitName = typeof match.unitName === 'string' && match.unitName.trim() ? match.unitName : undefined;
+    const composeFile =
+      typeof match.composeFile === 'string' && match.composeFile.trim() ? match.composeFile : undefined;
+    if (runner === 'process' && !command) throw err;
+
+    const secretRefs = Array.isArray(match.secretRefs)
+      ? match.secretRefs.filter((ref): ref is string => typeof ref === 'string')
+      : [];
+    const storedEnv =
+      match.env && typeof match.env === 'object' && !Array.isArray(match.env)
+        ? (match.env as Record<string, string>)
+        : {};
+    const deployTicket = await client.issueTicket({
+      deviceId,
+      action: 'deploy',
+      secretRefs,
+      ttlSeconds: 120,
+    });
+    if (
+      !deployTicket ||
+      typeof deployTicket.ticket !== 'string' ||
+      typeof deployTicket.directUrl !== 'string'
+    ) {
+      throw new TarmacApiError(500, 'Core returned an invalid deploy ticket response');
+    }
+    const deployReq = AgentDeployServiceRequestSchema.parse({
+      ...(typeof match.id === 'string' ? { id: match.id } : {}),
+      name: typeof match.name === 'string' ? match.name : serviceName,
+      runner,
+      ...(command ? { command } : {}),
+      ...(typeof match.cwd === 'string' && match.cwd ? { cwd: match.cwd } : {}),
+      ...(unitName ? { unitName } : {}),
+      ...(composeFile ? { composeFile } : {}),
+      ports: Array.isArray(match.ports)
+        ? match.ports.filter((p): p is number => typeof p === 'number' && Number.isInteger(p))
+        : [],
+      env: { ...storedEnv, ...(deployTicket.injectedEnv ?? {}) },
+      autoRecover: typeof match.autoRecover === 'boolean' ? match.autoRecover : true,
+      maxRestarts: typeof match.maxRestarts === 'number' ? match.maxRestarts : 5,
+      alertOnDown: typeof match.alertOnDown === 'boolean' ? match.alertOnDown : true,
+      ...(match.healthCheck && typeof match.healthCheck === 'object'
+        ? { healthCheck: match.healthCheck }
+        : {}),
+    });
+    const deployed = await directDeployService(
+      deployTicket.directUrl,
+      deployTicket.ticket,
+      deployReq,
+    );
+    return { ...deployed, redeployedFromCore: true };
+  }
 }
 
 export function directServiceLogs(

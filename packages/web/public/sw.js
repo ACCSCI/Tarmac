@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tarmac-shell-v9';
+const CACHE_NAME = 'tarmac-shell-v10';
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

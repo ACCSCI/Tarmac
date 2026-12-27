@@ -1503,4 +1503,153 @@ describe('Better Auth First-Time Setup Gate & Multi-User RBAC', () => {
 
     legacyDb.close();
   });
+
+  test('invalidates stale process PIDs on bootId change and serves desired-services with scoped secrets', async () => {
+    const rDb = new BunSqliteDriver(':memory:');
+    await createTables(rDb);
+    const rApp = createApp({ db: rDb, masterKey: MASTER_KEY, runtime: 'bun', localMode: true });
+
+    const cols = await rDb.query<{ name: string }>('PRAGMA table_info(devices)');
+    expect(cols.map((c) => c.name)).toContain('agent_boot_id');
+
+    const reg = await rApp.request('http://localhost/api/v1/devices', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'rehydrate-box', os: 'linux', arch: 'x64' }),
+    });
+    const { device, agentToken: devToken } = (await reg.json()) as {
+      device: { id: string };
+      agentToken: string;
+    };
+
+    // Register another device to verify device-scoped secrets are NOT leaked
+    const regOther = await rApp.request('http://localhost/api/v1/devices', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'other-box', os: 'linux', arch: 'x64' }),
+    });
+    const { device: otherDevice } = (await regOther.json()) as { device: { id: string } };
+
+    // Upsert global, device-specific, and other-device secrets
+    await rApp.request('http://localhost/api/v1/secrets', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key: 'APP_KEY', value: 'global-val', scope: 'app/prod' }),
+    });
+    await rApp.request('http://localhost/api/v1/secrets', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        key: 'DEV_KEY',
+        value: 'device-val',
+        scope: 'app/prod',
+        deviceId: device.id,
+      }),
+    });
+    await rApp.request('http://localhost/api/v1/secrets', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        key: 'OTHER_KEY',
+        value: 'secret-other',
+        scope: 'app/prod',
+        deviceId: otherDevice.id,
+      }),
+    });
+
+    // Create one autoRecover process service and one non-autoRecover service
+    await rApp.request('http://localhost/api/v1/services', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: device.id,
+        name: 'worker-api',
+        runner: 'process',
+        command: 'node server.js',
+        ports: [9001],
+        secretRefs: ['app/prod'],
+        autoRecover: true,
+        maxRestarts: 5,
+      }),
+    });
+    await rApp.request('http://localhost/api/v1/services', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: device.id,
+        name: 'oneshot-svc',
+        runner: 'process',
+        command: 'echo hi',
+        autoRecover: false,
+      }),
+    });
+
+    // Heartbeat with boot-1 reports worker-api healthy with pid 4242
+    const hb1 = (await (
+      await rApp.request(`http://localhost/api/v1/devices/${device.id}/heartbeat`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${devToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          agentVersion: TARMAC_VERSION,
+          bootId: 'boot-1',
+          services: [
+            {
+              name: 'worker-api',
+              runner: 'process',
+              healthStatus: 'healthy',
+              pid: 4242,
+              ports: [9001],
+              restartCount: 0,
+            },
+          ],
+        }),
+      })
+    ).json()) as { rehydrateServices: boolean };
+    expect(hb1.rehydrateServices).toBe(false);
+
+    // Heartbeat with boot-2 and empty services invalidates stale pid/status and sets rehydrateServices=true
+    const hb2 = (await (
+      await rApp.request(`http://localhost/api/v1/devices/${device.id}/heartbeat`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${devToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          agentVersion: TARMAC_VERSION,
+          bootId: 'boot-2',
+          services: [],
+        }),
+      })
+    ).json()) as { rehydrateServices: boolean };
+    expect(hb2.rehydrateServices).toBe(true);
+
+    const svcList = (await (
+      await rApp.request(`http://localhost/api/v1/services?deviceId=${device.id}`)
+    ).json()) as { services: Array<{ name: string; healthStatus: string; pid: number | null }> };
+    const workerAfterReboot = svcList.services.find((s) => s.name === 'worker-api');
+    expect(workerAfterReboot?.healthStatus).toBe('stopped');
+    expect(workerAfterReboot?.pid).toBeNull();
+
+    // Rejects invalid agent token
+    const badRes = await rApp.request(
+      `http://localhost/api/v1/devices/${device.id}/desired-services`,
+      { headers: { authorization: 'Bearer wrong-token' } },
+    );
+    expect(badRes.status).toBe(401);
+
+    // Returns only autoRecover=true process services with global + device-scoped Vault secrets
+    const desiredRes = await rApp.request(
+      `http://localhost/api/v1/devices/${device.id}/desired-services`,
+      { headers: { authorization: `Bearer ${devToken}` } },
+    );
+    expect(desiredRes.status).toBe(200);
+    const desiredBody = (await desiredRes.json()) as {
+      services: Array<{ name: string; env: Record<string, string> }>;
+    };
+    expect(desiredBody.services.map((s) => s.name)).toEqual(['worker-api']);
+    expect(desiredBody.services[0]!.env).toEqual({
+      APP_KEY: 'global-val',
+      DEV_KEY: 'device-val',
+    });
+
+    rDb.close();
+  });
 });

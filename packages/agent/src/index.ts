@@ -1,6 +1,8 @@
 import os from 'node:os';
 import {
+  DesiredServicesResponseSchema,
   TARMAC_VERSION,
+  type AgentDeployServiceRequest,
   type DeviceHeartbeatRequest,
   type PendingUpgrade,
   type PerformanceProfile,
@@ -19,6 +21,7 @@ import { ServiceSupervisor, type ServiceSupervisorEvent } from './supervisor.ts'
 import { scheduleAgentSelfUpdate } from './updater.ts';
 
 const AGENT_VERSION = TARMAC_VERSION;
+const AGENT_BOOT_ID = crypto.randomUUID();
 
 const PROFILE_INTERVALS: Record<PerformanceProfile, number> = {
   eco: 60,
@@ -132,6 +135,7 @@ async function buildHeartbeat(
     arch: process.arch,
     hostname: os.hostname(),
     agentVersion: AGENT_VERSION,
+    bootId: AGENT_BOOT_ID,
     ...(options.directUrl ? { directUrl: options.directUrl } : {}),
     metrics,
     capabilities: getCapabilities(),
@@ -146,6 +150,7 @@ interface HeartbeatResponse {
   heartbeatIntervalSeconds?: unknown;
   scheduledTasks?: unknown;
   pendingUpgrade?: unknown;
+  rehydrateServices?: unknown;
 }
 
 function parsePendingUpgrade(value: unknown): PendingUpgrade | undefined {
@@ -222,6 +227,7 @@ async function sendHeartbeat(
   intervalSeconds: number;
   scheduledTasks: ScheduledTaskSpec[];
   pendingUpgrade?: PendingUpgrade;
+  rehydrateServices: boolean;
 }> {
   const payload = await buildHeartbeat(options, currentProfile, supervisor);
   const body: DeviceHeartbeatRequest = upgradeResult
@@ -260,7 +266,32 @@ async function sendHeartbeat(
     intervalSeconds: intervalFromServer,
     scheduledTasks: parseScheduledTasks(data.scheduledTasks),
     pendingUpgrade: parsePendingUpgrade(data.pendingUpgrade),
+    rehydrateServices: data.rehydrateServices === true,
   };
+}
+
+async function fetchDesiredServices(options: AgentOptions): Promise<AgentDeployServiceRequest[]> {
+  const url = `${options.coreUrl.replace(/\/+$/, '')}/api/v1/devices/${encodeURIComponent(
+    options.deviceId,
+  )}/desired-services`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${options.agentToken}`,
+      accept: 'application/json',
+    },
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(
+      `desired-services failed with status ${response.status}${text ? `: ${text.slice(0, 200)}` : ''}`,
+    );
+  }
+  const parsed = DesiredServicesResponseSchema.safeParse(await response.json());
+  if (!parsed.success) {
+    throw new Error('Invalid desired-services response payload');
+  }
+  return parsed.data.services;
 }
 
 let currentProfile: PerformanceProfile = 'standard';
@@ -360,6 +391,7 @@ export async function runAgent(options: AgentOptions): Promise<void> {
   scheduler.start();
 
   let stopped = false;
+  let initialRehydrated = false;
 
   const loop = async (): Promise<void> => {
     if (stopped) return;
@@ -376,6 +408,29 @@ export async function runAgent(options: AgentOptions): Promise<void> {
       console.log(
         `[tarmac-agent] heartbeat ok (profile ${currentProfile}, next in ${intervalSeconds}s, ${result.scheduledTasks.length} scheduled task(s))`,
       );
+
+      if (!initialRehydrated || result.rehydrateServices) {
+        try {
+          const desired = await fetchDesiredServices(options);
+          initialRehydrated = true;
+          if (desired.length > 0) {
+            const summary = await supervisor.reconcileDesiredServices(desired);
+            console.log(
+              `[tarmac-agent] reconciled desired services (deployed=${summary.deployed.length}, skipped=${summary.skipped.length}, failed=${summary.failed.length})`,
+            );
+            for (const f of summary.failed) {
+              console.error(`[tarmac-agent] failed to rehydrate ${f.name}: ${f.error}`);
+            }
+            if (summary.deployed.length > 0 && !stopped) {
+              await sendHeartbeat(options, supervisor).catch(() => undefined);
+            }
+          }
+        } catch (err) {
+          console.error(
+            `[tarmac-agent] desired-services sync error: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
 
       if (result.pendingUpgrade && !upgradeInFlight) {
         const upgradeReq = result.pendingUpgrade;

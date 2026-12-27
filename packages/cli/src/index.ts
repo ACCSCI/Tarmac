@@ -34,11 +34,11 @@ import {
   directDeployService,
   directExec,
   directFsPush,
-  directServiceAction,
   directServiceLogs,
   resolveDeviceId,
   resolveDeviceRecord,
   runTaskNow,
+  serviceActionWithFallback,
   upgradeDeviceTarget,
 } from './client.ts';
 import {
@@ -1157,25 +1157,17 @@ async function dispatch(parsed: ParsedArgs): Promise<void> {
         const ref = parseDeviceServiceRef(positionals[2] ?? '');
         const client = await makeClient(parsed);
         const deviceId = await resolveDeviceId(client, ref.deviceId);
-        const ticket = await client.issueTicket({
+        const result = await serviceActionWithFallback(client, {
           deviceId,
-          action: 'restart',
-          secretRefs: [],
-          ttlSeconds: 60,
+          serviceName: ref.serviceName,
+          action: sub,
         });
-        if (!ticket || typeof ticket.ticket !== 'string' || typeof ticket.directUrl !== 'string') {
-          throw new Error('Core returned an invalid ticket response');
-        }
-        const result = await directServiceAction(
-          ticket.directUrl,
-          ticket.ticket,
-          ref.serviceName,
-          sub,
-        );
         emit(
           result,
           json,
-          `${sub} requested for ${ref.serviceName} on ${deviceId}`,
+          result.redeployedFromCore
+            ? `${ref.serviceName} was missing on Agent; redeployed from Core spec on ${deviceId}`
+            : `${sub} requested for ${ref.serviceName} on ${deviceId}`,
         );
         return;
       }

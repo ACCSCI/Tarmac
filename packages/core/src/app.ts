@@ -8,6 +8,7 @@ import {
   CreateTaskRequestSchema,
   CreateTokenRequestSchema,
   DeviceHeartbeatRequestSchema,
+  HealthCheckConfigSchema,
   IssueTicketRequestSchema,
   RegisterDeviceRequestSchema,
   ReportDeviceEventRequestSchema,
@@ -34,6 +35,7 @@ import {
 } from '@tarmac/shared';
 import type {
   AccessEndpoint,
+  AgentDeployServiceRequest,
   MetricsSnapshot,
   PendingUpgrade,
   PortEntry,
@@ -132,6 +134,7 @@ interface DeviceRow {
   metrics_json: string | null;
   ports_json: string;
   agent_version: string | null;
+  agent_boot_id: string | null;
   pending_upgrade_json: string | null;
   notes: string | null;
   last_seen_at: string | null;
@@ -836,6 +839,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     path === '/api/v1/auth/device/start' ||
     path === '/api/v1/auth/device/poll' ||
     /^\/api\/v1\/devices\/[^/]+\/heartbeat$/.test(path) ||
+    /^\/api\/v1\/devices\/[^/]+\/desired-services$/.test(path) ||
     /^\/api\/v1\/devices\/[^/]+\/events$/.test(path) ||
     /^\/api\/v1\/devices\/[^/]+\/task-runs$/.test(path);
 
@@ -1773,6 +1777,13 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       sets.push('agent_version = ?');
       values.push(input.agentVersion);
     }
+    const bootChanged = Boolean(
+      input.bootId && device.agent_boot_id && input.bootId !== device.agent_boot_id,
+    );
+    if (input.bootId !== undefined) {
+      sets.push('agent_boot_id = ?');
+      values.push(input.bootId);
+    }
 
     const effectiveVersion = input.agentVersion ?? device.agent_version;
     const currentPending = parseJson<PendingUpgrade | null>(device.pending_upgrade_json, null);
@@ -1919,6 +1930,28 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
           );
         }
       }
+
+      if (bootChanged || input.bootId !== undefined) {
+        const reportedIds = new Set(
+          input.services
+            .map((s) => s.id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        );
+        const reportedNames = new Set(input.services.map((s) => s.name));
+        const existingProcessRows = await db.query<ServiceRow>(
+          `SELECT id, name, pid, health_status FROM services
+            WHERE device_id = ? AND runner = 'process'
+              AND (pid IS NOT NULL OR health_status IN ('healthy', 'starting'))`,
+          [device.id],
+        );
+        for (const row of existingProcessRows) {
+          if (reportedIds.has(row.id) || reportedNames.has(row.name)) continue;
+          await db.run(
+            `UPDATE services SET health_status = 'stopped', pid = NULL, updated_at = ? WHERE id = ?`,
+            [timestamp, row.id],
+          );
+        }
+      }
     }
 
     const scheduledTasks = await db.query<TaskRow>(
@@ -1936,6 +1969,7 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
       ok: true,
       profile,
       heartbeatIntervalSeconds: HEARTBEAT_INTERVALS[profile] ?? 30,
+      rehydrateServices: bootChanged,
       pendingCommands: [],
       pendingUpgrade: dispatchedUpgrade,
       scheduledTasks: scheduledTasks.map((task) => ({
@@ -1947,6 +1981,71 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
         timeoutSeconds: task.timeout_seconds,
       })),
     });
+  });
+
+  // ---- Desired auto-recover process services (device agent token auth) ----
+
+  const resolveServiceSecrets = async (
+    secretRefs: string[],
+    deviceId: string,
+    tokenScope?: TokenScope,
+  ): Promise<{ env: Record<string, string>; keys: string[] }> => {
+    const injectedEnv: Record<string, string> = {};
+    const injectedKeys: string[] = [];
+    if (secretRefs.length === 0) return { env: injectedEnv, keys: injectedKeys };
+    for (const ref of secretRefs) {
+      const rows = await db.query<SecretRow>(
+        'SELECT * FROM secrets WHERE key = ? OR scope = ? ORDER BY key ASC',
+        [ref, ref],
+      );
+      for (const row of rows) {
+        if (row.device_id && row.device_id !== deviceId) continue;
+        if (tokenScope && !canAccessSecret(tokenScope, row.scope, 'inject_only')) continue;
+        if (row.key in injectedEnv) continue;
+        injectedEnv[row.key] = await decryptSecret(row.ciphertext, masterKey);
+        injectedKeys.push(row.key);
+      }
+    }
+    return { env: injectedEnv, keys: injectedKeys };
+  };
+
+  app.get('/api/v1/devices/:id/desired-services', async (c) => {
+    const device = await getDeviceOr404(c.req.param('id'));
+    await requireAgentToken(c, device);
+
+    const rows = await db.query<ServiceRow>(
+      `SELECT * FROM services
+        WHERE device_id = ? AND runner = 'process' AND auto_recover = 1
+        ORDER BY name ASC`,
+      [device.id],
+    );
+
+    const services: AgentDeployServiceRequest[] = [];
+    for (const row of rows) {
+      const command = row.command?.trim();
+      if (!command) continue;
+      const secretRefs = parseJson<string[]>(row.secret_refs_json, []);
+      const rowEnv = parseJson<Record<string, string>>(row.env_json, {});
+      const { env: injectedEnv } = await resolveServiceSecrets(secretRefs, device.id);
+      const healthCheck = HealthCheckConfigSchema.parse(
+        parseJson<Record<string, unknown>>(row.health_check_json, {}),
+      );
+      services.push({
+        id: row.id,
+        name: row.name,
+        runner: 'process',
+        command,
+        ...(row.cwd ? { cwd: row.cwd } : {}),
+        ports: parseJson<number[]>(row.ports_json, []),
+        env: { ...injectedEnv, ...rowEnv },
+        autoRecover: true,
+        maxRestarts: row.max_restarts,
+        alertOnDown: row.alert_on_down === 1,
+        healthCheck,
+      });
+    }
+
+    return c.json({ services });
   });
 
   // ---- Device reported events (device agent token auth) ----
@@ -2727,23 +2826,11 @@ export function createApp(options: CreateAppOptions): Hono<AppEnv> {
     };
     const ticket = await signTicket(payload, signingSecret);
 
-    const injectedEnv: Record<string, string> = {};
-    const injectedKeys: string[] = [];
-    if (input.secretRefs.length > 0) {
-      for (const ref of input.secretRefs) {
-        const rows = await db.query<SecretRow>(
-          'SELECT * FROM secrets WHERE key = ? OR scope = ? ORDER BY key ASC',
-          [ref, ref],
-        );
-        for (const row of rows) {
-          if (row.device_id && row.device_id !== device.id) continue;
-          if (!canAccessSecret(ctx.scope, row.scope, 'inject_only')) continue;
-          if (row.key in injectedEnv) continue;
-          injectedEnv[row.key] = await decryptSecret(row.ciphertext, masterKey);
-          injectedKeys.push(row.key);
-        }
-      }
-    }
+    const { env: injectedEnv, keys: injectedKeys } = await resolveServiceSecrets(
+      input.secretRefs,
+      device.id,
+      ctx.scope,
+    );
 
     await writeAudit(db, {
       tokenId: ctx.tokenId,

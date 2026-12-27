@@ -20,7 +20,11 @@ import {
 } from './config.ts';
 import {
   TarmacApiError,
+  ensureNoProxyForDirectUrl,
+  isPrivateOrTailscaleHost,
   resolveDeviceId,
+  serviceActionWithFallback,
+  shouldBypassProxyForUrl,
   upgradeDeviceTarget,
   type TarmacClient,
 } from './client.ts';
@@ -1069,6 +1073,119 @@ describe('agent versioning & devices upgrade', () => {
     } finally {
       globalThis.fetch = originalFetch;
       await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('bypasses proxy for private and Tailscale directUrl hosts only', () => {
+    expect(isPrivateOrTailscaleHost('100.80.12.34')).toBe(true);
+    expect(isPrivateOrTailscaleHost('100.64.0.1')).toBe(true);
+    expect(isPrivateOrTailscaleHost('100.127.255.254')).toBe(true);
+    expect(isPrivateOrTailscaleHost('192.168.1.10')).toBe(true);
+    expect(isPrivateOrTailscaleHost('10.20.30.40')).toBe(true);
+    expect(isPrivateOrTailscaleHost('172.16.5.4')).toBe(true);
+    expect(isPrivateOrTailscaleHost('127.0.0.1')).toBe(true);
+    expect(isPrivateOrTailscaleHost('gpu-box.tailnet.ts.net')).toBe(true);
+    expect(isPrivateOrTailscaleHost('nas.local')).toBe(true);
+
+    expect(isPrivateOrTailscaleHost('100.63.1.1')).toBe(false);
+    expect(isPrivateOrTailscaleHost('100.128.1.1')).toBe(false);
+    expect(isPrivateOrTailscaleHost('172.32.0.1')).toBe(false);
+    expect(isPrivateOrTailscaleHost('203.0.113.10')).toBe(false);
+    expect(isPrivateOrTailscaleHost('ops.example.com')).toBe(false);
+
+    const prevNoProxy = process.env.NO_PROXY;
+    const prevnoProxy = process.env.no_proxy;
+    const prevOverride = process.env.TARMAC_DIRECT_USE_PROXY;
+    try {
+      delete process.env.NO_PROXY;
+      delete process.env.no_proxy;
+      delete process.env.TARMAC_DIRECT_USE_PROXY;
+      expect(shouldBypassProxyForUrl('http://100.80.12.34:8788')).toBe(true);
+      expect(shouldBypassProxyForUrl('https://ops.example.com')).toBe(false);
+      expect(ensureNoProxyForDirectUrl('http://100.80.12.34:8788')).toBe(true);
+      expect(ensureNoProxyForDirectUrl('http://100.80.12.34:8788')).toBe(true);
+      expect(process.env['NO_PROXY'] as string | undefined).toBe('100.80.12.34');
+      expect(process.env['no_proxy'] as string | undefined).toBe('100.80.12.34');
+
+      process.env.TARMAC_DIRECT_USE_PROXY = '1';
+      expect(shouldBypassProxyForUrl('http://100.80.12.34:8788')).toBe(false);
+    } finally {
+      if (prevNoProxy === undefined) delete process.env.NO_PROXY;
+      else process.env.NO_PROXY = prevNoProxy;
+      if (prevnoProxy === undefined) delete process.env.no_proxy;
+      else process.env.no_proxy = prevnoProxy;
+      if (prevOverride === undefined) delete process.env.TARMAC_DIRECT_USE_PROXY;
+      else process.env.TARMAC_DIRECT_USE_PROXY = prevOverride;
+    }
+  });
+
+  test('serviceActionWithFallback auto-redeploys stored spec with Vault secrets on 404', async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; body: unknown }> = [];
+    let ticketIdx = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url, body });
+      if (url.endsWith('/services/api-svc/action')) {
+        return new Response(JSON.stringify({ error: 'Service not found: api-svc' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/services/deploy')) {
+        return new Response(
+          JSON.stringify({ ok: true, service: { name: 'api-svc', healthStatus: 'healthy', pid: 999 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      const mockClient = makeMockClient({
+        issueTicket: async (req: { action: string; secretRefs: string[] }) => {
+          ticketIdx += 1;
+          return {
+            ticket: `tkt_${ticketIdx}`,
+            directUrl: 'http://127.0.0.1:8788',
+            injectedEnv: req.action === 'deploy' ? { DB_URL: 'postgres://vault' } : {},
+          };
+        },
+        listServices: async () => ({
+          services: [
+            {
+              id: 'svc_1',
+              deviceId: 'dev_1',
+              name: 'api-svc',
+              runner: 'process',
+              command: 'bun run api.ts',
+              ports: [8080],
+              secretRefs: ['prod/db'],
+              env: { NODE_ENV: 'production' },
+              autoRecover: true,
+              maxRestarts: 5,
+              alertOnDown: true,
+            },
+          ],
+        }),
+      });
+
+      const res = await serviceActionWithFallback(mockClient, {
+        deviceId: 'dev_1',
+        serviceName: 'api-svc',
+        action: 'restart',
+      });
+      expect(res.ok).toBe(true);
+      expect(res.redeployedFromCore).toBe(true);
+      expect(calls.length).toBe(2);
+      expect(calls[1]!.url).toBe('http://127.0.0.1:8788/services/deploy');
+      expect((calls[1]!.body as { env: Record<string, string> }).env).toEqual({
+        NODE_ENV: 'production',
+        DB_URL: 'postgres://vault',
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });

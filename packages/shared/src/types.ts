@@ -140,6 +140,7 @@ export const DeviceHeartbeatRequestSchema = z.object({
   arch: z.string().optional(),
   hostname: z.string().optional(),
   agentVersion: z.string().optional(),
+  bootId: z.string().max(128).optional(),
   directUrl: z.string().optional(),
   upgradeResult: z
     .object({
@@ -303,6 +304,11 @@ export const AgentDeployServiceRequestSchema = z.object({
   healthCheck: HealthCheckConfigSchema.default({}),
 });
 export type AgentDeployServiceRequest = z.infer<typeof AgentDeployServiceRequestSchema>;
+
+export const DesiredServicesResponseSchema = z.object({
+  services: z.array(AgentDeployServiceRequestSchema),
+});
+export type DesiredServicesResponse = z.infer<typeof DesiredServicesResponseSchema>;
 
 export const AgentServiceActionRequestSchema = z.object({
   action: z.enum(['start', 'stop', 'restart']),

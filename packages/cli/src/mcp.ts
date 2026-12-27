@@ -16,11 +16,11 @@ import {
   directDeployService,
   directExec,
   directFsPush,
-  directServiceAction,
   directServiceLogs,
   resolveDeviceId,
   resolveDeviceRecord,
   runTaskNow,
+  serviceActionWithFallback,
   upgradeDeviceTarget,
 } from './client.ts';
 import { resolveConfig } from './config.ts';
@@ -554,13 +554,7 @@ async function serviceAction(args: Args, client: TarmacClient): Promise<unknown>
     throw new Error('action must be one of: start, stop, restart');
   }
 
-  const ticket = await issueDirectTicket(client, {
-    deviceId,
-    action: 'restart',
-    secretRefs: [],
-    ttlSeconds: 60,
-  });
-  return directServiceAction(ticket.directUrl, ticket.ticket, serviceName, action);
+  return serviceActionWithFallback(client, { deviceId, serviceName, action });
 }
 
 async function serviceLogs(args: Args, client: TarmacClient): Promise<unknown> {
