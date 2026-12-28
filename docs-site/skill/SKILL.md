@@ -87,11 +87,16 @@ When a beginner asks how to set up or use Tarmac, **do not dump DevOps jargon**.
      --port auto --secret-ref <scopeOrKey> --auto-recover true --json
    ```
    Supported `--runner` values: `process`, `docker`, `compose`, `systemd`, `winservice`.
+   - **Reboot-safe `process` recovery (v0.2.3+)**: Services with `runner=process` and `autoRecover=true` are automatically rehydrated on Agent restart/boot with runtime Vault secret injection (decrypted env is never written to disk).
+   - **Healthy uptime reset**: Continuous healthy runtime resets `restartCount` and down-alert flags (default 5 min, configurable via `TARMAC_HEALTHY_RESET_SECONDS`).
+   - **Private `directUrl` proxy bypass**: CLI automatically adds `100.64.0.0/10`, RFC1918, loopback, link-local, `*.local`, and `*.ts.net` hosts to `NO_PROXY`/`no_proxy` (set `TARMAC_DIRECT_USE_PROXY=1` to force proxy).
+   - **Cross-platform self-upgrade**: `tarmac devices upgrade <deviceId> [--binary <path>] [--queue]` uses a one-shot `TarmacAgentUpgrade` Scheduled Task on Windows to isolate the swap from `TarmacAgent`'s Job Object.
 4. **Control lifecycle & inspect logs**:
    ```bash
    tarmac services start|stop|restart <deviceId>/<serviceName> --json
    tarmac services logs <deviceId>/<serviceName> --tail 200 --json
    ```
+   `services start|restart` (and MCP `services_action`) automatically fall back to redeploying from Core's stored spec + Vault secrets if the Agent returns `404` after a reboot or restart.
 5. **Run one-off commands with injected secrets**:
    ```bash
    tarmac exec --device <deviceId> --secret-ref <scopeOrKey> --cwd "<dir>" -- <command>

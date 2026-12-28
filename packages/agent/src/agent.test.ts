@@ -24,6 +24,12 @@ import {
 import { TaskScheduler, type ScheduledTaskSpec } from './scheduler.ts';
 import { createAgentApp } from './server.ts';
 import { ServiceSupervisor, type ServiceSupervisorEvent } from './supervisor.ts';
+import {
+  WINDOWS_UPGRADE_TASK_NAME,
+  buildWindowsDetachedLauncherCommand,
+  buildWindowsSwapScript,
+  resolveExtraCleanupDir,
+} from './updater.ts';
 
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
@@ -784,5 +790,52 @@ describe('agent self-update HTTP endpoint', () => {
     });
     expect(okRes.status).toBe(200);
     expect(calls).toEqual([{ targetVersion: '0.2.3' }]);
+  });
+
+  test('builds isolated Windows swap script with path normalization, logging, wait, and cleanup', () => {
+    const script = buildWindowsSwapScript(
+      'C:/Users/Public/tarmac-upgrade-123/tarmac-agent.exe',
+      'C:\\Program Files\\Tarmac Agent\\tarmac-agent.exe',
+      4242,
+      'C:/Temp/tarmac-agent-upgrade-abc',
+      'C:/Users/Public/tarmac-upgrade-123',
+    );
+    expect(script).toContain("$Staged = 'C:\\Users\\Public\\tarmac-upgrade-123\\tarmac-agent.exe'");
+    expect(script).toContain("$Target = 'C:\\Program Files\\Tarmac Agent\\tarmac-agent.exe'");
+    expect(script).toContain("$StageRoot = 'C:\\Temp\\tarmac-agent-upgrade-abc'");
+    expect(script).toContain("$ExtraCleanupDir = 'C:\\Users\\Public\\tarmac-upgrade-123'");
+    expect(script).toContain(`$UpgradeTaskName = '${WINDOWS_UPGRADE_TASK_NAME}'`);
+    expect(script).toContain('upgrade.log');
+    expect(script).toContain("Stop-ScheduledTask -TaskName 'TarmacAgent'");
+    expect(script).toContain("$CurrentTask.State -ne 'Running'");
+    expect(script).toContain("Start-ScheduledTask -TaskName 'TarmacAgent'");
+    expect(script).toContain('Unregister-ScheduledTask -TaskName $UpgradeTaskName');
+    expect(script).toContain('Remove-Item -LiteralPath $ExtraCleanupDir');
+
+    expect(
+      resolveExtraCleanupDir(
+        'C:/Users/Public/tarmac-upgrade-123/tarmac-agent.exe',
+        'C:\\Temp\\tarmac-agent-upgrade-abc',
+      ),
+    ).toBe('C:/Users/Public/tarmac-upgrade-123');
+    expect(
+      resolveExtraCleanupDir(
+        'C:\\Temp\\tarmac-agent-upgrade-abc\\extracted\\tarmac-agent.exe',
+        'C:\\Temp\\tarmac-agent-upgrade-abc',
+      ),
+    ).toBeUndefined();
+  });
+
+  test('builds Windows one-shot task launcher handling SYSTEM, S4U/Highest, fallback, and quoting', () => {
+    const cmd = buildWindowsDetachedLauncherCommand("C:/Users/O'Brien/Temp/swap agent.ps1");
+    expect(cmd).toContain(`$TaskName = '${WINDOWS_UPGRADE_TASK_NAME}'`);
+    expect(cmd).toContain("$ScriptPath = 'C:\\Users\\O''Brien\\Temp\\swap agent.ps1'");
+    expect(cmd).toContain('NT AUTHORITY\\SYSTEM');
+    expect(cmd).toContain('-LogonType ServiceAccount -RunLevel Highest');
+    expect(cmd).toContain('-LogonType S4U -RunLevel Highest');
+    expect(cmd).toContain(
+      'Register-ScheduledTask -TaskName $TaskName -Action $Action -Settings $Settings -Force',
+    );
+    expect(cmd).toContain('Start-ScheduledTask -TaskName $TaskName');
   });
 });

@@ -711,6 +711,11 @@ try {
   }
   if (-not $Copied) { throw 'Failed to replace tarmac-agent.exe' }
   if (Get-ScheduledTask -TaskName 'TarmacAgent' -ErrorAction SilentlyContinue) {
+    for ($w = 0; $w -lt 10; $w++) {
+      $ct = Get-ScheduledTask -TaskName 'TarmacAgent' -ErrorAction SilentlyContinue
+      if (-not $ct -or $ct.State -ne 'Running') { break }
+      Start-Sleep -Milliseconds 500
+    }
     Start-ScheduledTask -TaskName 'TarmacAgent'
   } elseif (Test-Path (Join-Path (Split-Path -Parent $Target) 'start-agent.ps1')) {
     $StartPs = Join-Path (Split-Path -Parent $Target) 'start-agent.ps1'
@@ -720,9 +725,10 @@ try {
   }
 } finally {
   Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName 'TarmacAgentUpgrade' -Confirm:$false -ErrorAction SilentlyContinue
 }`;
   const b64 = Buffer.from(inner, 'utf8').toString('base64');
-  return `$u = Join-Path $env:TEMP ('tarmac-upd-' + [guid]::NewGuid().ToString('N') + '.ps1'); [IO.File]::WriteAllText($u, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))); Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$u) -WindowStyle Hidden; Write-Output 'scheduled'`;
+  return `$u = Join-Path $env:TEMP ('tarmac-upd-' + [guid]::NewGuid().ToString('N') + '.ps1'); [IO.File]::WriteAllText($u, [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))); $arg = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $u + '"'; $launched = $false; try { $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg; $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5); $id = [Security.Principal.WindowsIdentity]::GetCurrent(); $isAdmin = ([Security.Principal.WindowsPrincipal]$id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); $reg = $false; if ($id.IsSystem) { try { $p = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\SYSTEM' -LogonType ServiceAccount -RunLevel Highest; Register-ScheduledTask -TaskName 'TarmacAgentUpgrade' -Action $act -Principal $p -Settings $set -Force | Out-Null; $reg = $true } catch {} } elseif ($isAdmin) { try { $p = New-ScheduledTaskPrincipal -UserId $id.Name -LogonType S4U -RunLevel Highest; Register-ScheduledTask -TaskName 'TarmacAgentUpgrade' -Action $act -Principal $p -Settings $set -Force | Out-Null; $reg = $true } catch {} }; if (-not $reg) { Register-ScheduledTask -TaskName 'TarmacAgentUpgrade' -Action $act -Settings $set -Force | Out-Null }; Start-ScheduledTask -TaskName 'TarmacAgentUpgrade'; $launched = $true } catch {}; if (-not $launched) { try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ('powershell.exe ' + $arg) }; if ($r -and $r.ReturnValue -eq 0) { $launched = $true } } catch {} }; if (-not $launched) { Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',$u) -WindowStyle Hidden }; Write-Output 'scheduled'`;
 }
 
 function buildUnixLegacyUpgradeExec(opts: {

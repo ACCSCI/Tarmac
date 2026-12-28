@@ -413,5 +413,11 @@ export function startAgentServer(config: AgentServerConfig) {
   const app = createAgentApp(config);
   const port = resolvePort(config);
   const hostname = resolveBind(config);
-  return Bun.serve({ port, hostname, fetch: app.fetch });
+  return Bun.serve({
+    port,
+    hostname,
+    fetch: app.fetch,
+    idleTimeout: 255,
+    maxRequestBodySize: 256 * 1024 * 1024,
+  });
 }
