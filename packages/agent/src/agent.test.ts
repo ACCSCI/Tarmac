@@ -671,6 +671,126 @@ describe('ServiceSupervisor', () => {
       await rm(stateDir, { recursive: true, force: true });
     }
   });
+
+  test('does not emit service.recovered when process crashes immediately on retry', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-supervisor-'));
+    const events: ServiceSupervisorEvent[] = [];
+    const supervisor = new ServiceSupervisor({
+      stateDir,
+      baseBackoffMs: 50,
+      recoveryStabilityMs: 1200,
+      onEvent: (event) => {
+        events.push(event);
+      },
+    });
+    try {
+      await supervisor.deploy({
+        name: 'svc-flap',
+        runner: 'process',
+        command: `bun -e "process.exit(1)"`,
+        ports: [],
+        env: {},
+        autoRecover: true,
+        maxRestarts: 3,
+        alertOnDown: true,
+        healthCheck: {
+          type: 'process',
+          intervalSeconds: 1,
+          timeoutSeconds: 2,
+          failureThreshold: 1,
+        },
+      });
+
+      const exhausted = await waitFor(
+        () => events.some((event) => event.type === 'service.recover_exhausted'),
+        15_000,
+      );
+      expect(exhausted).toBe(true);
+      expect(events.filter((event) => event.type === 'service.recover_exhausted')).toHaveLength(1);
+      expect(events.filter((event) => event.type === 'service.recovered')).toHaveLength(0);
+    } finally {
+      await supervisor.shutdown();
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test('cleanly releases listening port across restart and stop', async () => {
+    const probe = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('x') });
+    const port = probe.port;
+    probe.stop(true);
+    if (!port) throw new Error('Failed to allocate ephemeral port');
+
+    const stateDir = await mkdtemp(join(tmpdir(), 'tarmac-supervisor-'));
+    const supervisor = new ServiceSupervisor({
+      stateDir,
+      baseBackoffMs: 100,
+    });
+    const url = `http://127.0.0.1:${port}/`;
+    const command = `bun -e "Bun.serve({ hostname: '127.0.0.1', port: ${port}, fetch: () => new Response('ok:' + process.pid) }); console.log('listening')"`;
+    try {
+      await supervisor.deploy({
+        name: 'svc-port',
+        runner: 'process',
+        command,
+        ports: [port],
+        env: {},
+        autoRecover: true,
+        maxRestarts: 3,
+        alertOnDown: true,
+        healthCheck: {
+          type: 'process',
+          intervalSeconds: 5,
+          timeoutSeconds: 5,
+          failureThreshold: 3,
+        },
+      });
+
+      let bodyA = '';
+      const upA = await waitFor(async () => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) return false;
+          bodyA = await res.text();
+          return bodyA.startsWith('ok:');
+        } catch {
+          return false;
+        }
+      }, 10_000);
+      expect(upA).toBe(true);
+
+      await supervisor.action('svc-port', 'restart');
+
+      let bodyB = '';
+      const upB = await waitFor(async () => {
+        try {
+          const res = await fetch(url);
+          if (!res.ok) return false;
+          bodyB = await res.text();
+          return bodyB.startsWith('ok:');
+        } catch {
+          return false;
+        }
+      }, 10_000);
+      expect(upB).toBe(true);
+      expect(bodyB).not.toBe(bodyA);
+      const logs = await supervisor.getLogs('svc-port', 50);
+      expect(logs.text).not.toContain('EADDRINUSE');
+
+      await supervisor.action('svc-port', 'stop');
+      const down = await waitFor(async () => {
+        try {
+          await fetch(url);
+          return false;
+        } catch {
+          return true;
+        }
+      }, 5_000);
+      expect(down).toBe(true);
+    } finally {
+      await supervisor.shutdown();
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });
 
 describe('TaskScheduler', () => {

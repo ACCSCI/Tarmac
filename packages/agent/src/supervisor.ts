@@ -1,6 +1,8 @@
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mkdir, appendFile, readFile, writeFile } from 'node:fs/promises';
+import type { Readable } from 'node:stream';
 import type {
   AgentDeployServiceRequest,
   DeviceEventType,
@@ -13,6 +15,7 @@ const RING_BUFFER_SIZE = 1000;
 const DEFAULT_BASE_BACKOFF_MS = 1000;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const DEFAULT_HEALTHY_RESET_MS = 5 * 60 * 1000;
+const DEFAULT_RECOVERY_STABILITY_MS = 1500;
 
 export type ServiceEventType = Extract<
   DeviceEventType,
@@ -44,6 +47,7 @@ export interface ServiceSupervisorOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   healthyResetMs?: number;
+  recoveryStabilityMs?: number;
 }
 
 export interface ServiceLogs {
@@ -54,6 +58,13 @@ export interface ServiceLogs {
 
 export type ServiceAction = 'start' | 'stop' | 'restart';
 
+interface ManagedChild {
+  pid: number;
+  readonly exitCode: number | null;
+  exited: Promise<number>;
+  kill(signal?: NodeJS.Signals): void;
+}
+
 interface ManagedService {
   spec: AgentDeployServiceRequest;
   healthStatus: ServiceHealthStatus;
@@ -61,10 +72,12 @@ interface ManagedService {
   restartCount: number;
   lastError: string | null;
   logs: string[];
-  child?: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+  child?: ManagedChild;
   healthTimer?: ReturnType<typeof setInterval>;
   recoverTimer?: ReturnType<typeof setTimeout>;
+  recoveryConfirmTimer?: ReturnType<typeof setTimeout>;
   healthyResetTimer?: ReturnType<typeof setTimeout>;
+  startedAt?: number;
   healthySince?: number;
   consecutiveFailures: number;
   stopping: boolean;
@@ -108,32 +121,68 @@ async function streamToText(stream: ReadableStream<Uint8Array>): Promise<string>
   return new Response(stream).text();
 }
 
-async function terminateChild(
-  child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>,
-): Promise<void> {
+function isProcessGroupAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code === 'EPERM';
+  }
+}
+
+function signalProcessGroup(child: ManagedChild, signal: NodeJS.Signals): void {
+  if (child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // Fall back to direct child signal if the group is unavailable
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // ignore
+  }
+}
+
+async function waitForProcessGroupExit(
+  childExited: () => boolean,
+  pid: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (childExited() && !isProcessGroupAlive(pid)) return true;
+    if (Date.now() >= deadline) return false;
+    await delay(50);
+  }
+}
+
+async function terminateChild(child: ManagedChild): Promise<void> {
   if (process.platform === 'win32') {
-    // Bun's Subprocess.kill() can signal the whole console process group on
-    // Windows, which would also terminate the agent itself. Kill the tree
-    // explicitly by pid instead.
+    // Killing only the shell PID on Windows can leave descendant processes
+    // alive (or signal the shared console group), so kill the tree by PID.
     await runCapture(['taskkill', '/PID', String(child.pid), '/T', '/F'], 10_000);
     await Promise.race([child.exited.catch(() => 0), delay(3000)]);
     return;
   }
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    // ignore
-  }
-  const exited = await Promise.race([
-    child.exited.then(() => true).catch(() => true),
-    delay(3000).then(() => false),
-  ]);
-  if (!exited) {
-    try {
-      child.kill('SIGKILL');
-    } catch {
-      // ignore
-    }
+  let exited = child.exitCode !== null;
+  void child.exited.then(
+    () => {
+      exited = true;
+    },
+    () => {
+      exited = true;
+    },
+  );
+  signalProcessGroup(child, 'SIGTERM');
+  const stoppedGracefully = await waitForProcessGroupExit(() => exited, child.pid, 3000);
+  if (!stoppedGracefully) {
+    signalProcessGroup(child, 'SIGKILL');
+    await waitForProcessGroupExit(() => exited, child.pid, 1000);
   }
 }
 
@@ -245,6 +294,7 @@ export class ServiceSupervisor {
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
   private readonly healthyResetMs: number;
+  private readonly recoveryStabilityMs: number;
   private readonly services = new Map<string, ManagedService>();
   private dirsReady?: Promise<void>;
   private shuttingDown = false;
@@ -268,6 +318,15 @@ export class ServiceSupervisor {
       options.healthyResetMs !== undefined
         ? Math.max(100, options.healthyResetMs)
         : defaultResetMs;
+    const envStabilityMs = Number(process.env.TARMAC_RECOVERY_STABILITY_MS ?? '');
+    const defaultStabilityMs =
+      Number.isFinite(envStabilityMs) && envStabilityMs > 0
+        ? Math.round(envStabilityMs)
+        : DEFAULT_RECOVERY_STABILITY_MS;
+    this.recoveryStabilityMs =
+      options.recoveryStabilityMs !== undefined
+        ? Math.max(50, options.recoveryStabilityMs)
+        : defaultStabilityMs;
   }
 
   private ensureDirs(): Promise<void> {
@@ -330,36 +389,37 @@ export class ServiceSupervisor {
     }
   }
 
-  private consume(
-    record: ManagedService,
-    stream: ReadableStream<Uint8Array>,
-  ): void {
-    const reader = stream.getReader();
+  private consumeNodeStream(record: ManagedService, stream: Readable | null): void {
+    if (!stream) return;
     const decoder = new TextDecoder();
     let buffer = '';
-    const pump = async (): Promise<void> => {
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          let index = buffer.indexOf('\n');
-          while (index >= 0) {
-            const line = buffer.slice(0, index).replace(/\r$/, '');
-            buffer = buffer.slice(index + 1);
-            this.pushLog(record, line);
-            index = buffer.indexOf('\n');
-          }
-        }
-        buffer += decoder.decode();
-        if (buffer.length > 0) {
-          this.pushLog(record, buffer.replace(/\r$/, ''));
-        }
-      } catch {
-        // stream closed or process gone
+    const flushLines = (chunk: string): void => {
+      buffer += chunk;
+      let index = buffer.indexOf('\n');
+      while (index >= 0) {
+        const line = buffer.slice(0, index).replace(/\r$/, '');
+        buffer = buffer.slice(index + 1);
+        this.pushLog(record, line);
+        index = buffer.indexOf('\n');
       }
     };
-    void pump();
+    stream.on('data', (chunk: Buffer | string) => {
+      const text =
+        typeof chunk === 'string'
+          ? chunk
+          : decoder.decode(chunk, { stream: true });
+      flushLines(text);
+    });
+    stream.on('end', () => {
+      flushLines(decoder.decode());
+      if (buffer.length > 0) {
+        this.pushLog(record, buffer.replace(/\r$/, ''));
+        buffer = '';
+      }
+    });
+    stream.on('error', () => {
+      // stream closed or process gone
+    });
   }
 
   private async startProcess(record: ManagedService): Promise<void> {
@@ -367,32 +427,71 @@ export class ServiceSupervisor {
     if (!spec.command || spec.command.trim().length === 0) {
       throw new Error(`Service "${spec.name}" requires a command for the process runner`);
     }
-    const command = buildShellCommand(spec.command);
-    const child = Bun.spawn({
-      cmd: command,
+    const [bin, ...args] = buildShellCommand(spec.command);
+    const child = spawn(bin!, args, {
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
       env: { ...process.env, ...(spec.env ?? {}) },
-      stdout: 'pipe',
-      stderr: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
-    }) as Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
-    record.child = child;
-    record.pid = child.pid;
-    this.consume(record, child.stdout);
-    this.consume(record, child.stderr);
-    void child.exited
-      .then((code) => this.handleProcessExit(record, child, code))
+      // Give POSIX services their own process group so stop/restart kills the
+      // shell wrapper and every descendant process cleanly.
+      detached: process.platform !== 'win32',
+    });
+
+    let exitCodeValue: number | null = null;
+    let settled = false;
+    let resolveExited!: (code: number) => void;
+    const exited = new Promise<number>((resolve) => {
+      resolveExited = resolve;
+    });
+    const finish = (code: number): void => {
+      if (settled) return;
+      settled = true;
+      exitCodeValue = code;
+      resolveExited(code);
+    };
+
+    child.once('exit', (code, signal) => {
+      finish(typeof code === 'number' ? code : signal ? 1 : 0);
+    });
+    child.once('error', (err) => {
+      this.pushLog(record, errorText(err));
+      finish(-1);
+    });
+
+    const managed: ManagedChild = {
+      pid: child.pid ?? 0,
+      get exitCode() {
+        return exitCodeValue;
+      },
+      exited,
+      kill(signal) {
+        try {
+          child.kill(signal);
+        } catch {
+          // ignore
+        }
+      },
+    };
+
+    record.child = managed;
+    record.pid = managed.pid > 0 ? managed.pid : undefined;
+    this.consumeNodeStream(record, child.stdout);
+    this.consumeNodeStream(record, child.stderr);
+    void managed.exited
+      .then((code) => this.handleProcessExit(record, managed, code))
       .catch(() => undefined);
   }
 
   private handleProcessExit(
     record: ManagedService,
-    child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>,
+    child: ManagedChild,
     code: number,
   ): void {
     if (record.child !== child) return;
     record.child = undefined;
     record.pid = undefined;
+    this.clearRecoveryConfirm(record);
     if (record.stopping || this.shuttingDown) {
       record.healthStatus = 'stopped';
       return;
@@ -531,6 +630,7 @@ export class ServiceSupervisor {
     record.stopping = false;
     record.consecutiveFailures = 0;
     record.healthStatus = 'starting';
+    record.startedAt = Date.now();
     try {
       if (record.spec.runner === 'process') {
         await this.startProcess(record);
@@ -596,11 +696,25 @@ export class ServiceSupervisor {
     }
   }
 
+  private needsRecoveryStabilityWait(record: ManagedService): boolean {
+    if (record.spec.runner !== 'process') return false;
+    const hc = this.healthCheck(record);
+    return hc.type === 'process' || hc.type === 'none';
+  }
+
   private async runHealthCheck(record: ManagedService): Promise<void> {
     if (record.stopping || this.shuttingDown) return;
     if (record.recoverTimer !== undefined) return;
     const healthy = await this.checkOnce(record);
     if (healthy) {
+      if (
+        record.recovering &&
+        this.needsRecoveryStabilityWait(record) &&
+        Date.now() - (record.startedAt ?? 0) < this.recoveryStabilityMs
+      ) {
+        record.consecutiveFailures = 0;
+        return;
+      }
       record.consecutiveFailures = 0;
       if (record.healthStatus !== 'healthy') {
         record.healthStatus = 'healthy';
@@ -621,6 +735,7 @@ export class ServiceSupervisor {
   private handleFailure(record: ManagedService, reason: string): void {
     if (record.stopping || this.shuttingDown) return;
     this.clearHealthy(record);
+    this.clearRecoveryConfirm(record);
     record.lastError = reason;
     if (record.recoverTimer !== undefined) return;
 
@@ -662,14 +777,23 @@ export class ServiceSupervisor {
     record.consecutiveFailures = 0;
     try {
       await this.startRunner(record);
-      const healthy = await this.checkOnce(record);
-      if (healthy) {
-        record.healthStatus = 'healthy';
-        record.lastError = null;
-        this.markRecovered(record);
-        this.markHealthy(record);
-      } else {
+      if (this.needsRecoveryStabilityWait(record)) {
         record.healthStatus = 'starting';
+        this.clearRecoveryConfirm(record);
+        record.recoveryConfirmTimer = setTimeout(() => {
+          record.recoveryConfirmTimer = undefined;
+          void this.confirmRecovery(record);
+        }, this.recoveryStabilityMs);
+      } else {
+        const healthy = await this.checkOnce(record);
+        if (healthy) {
+          record.healthStatus = 'healthy';
+          record.lastError = null;
+          this.markRecovered(record);
+          this.markHealthy(record);
+        } else {
+          record.healthStatus = 'starting';
+        }
       }
       void this.persist().catch(() => undefined);
     } catch (error) {
@@ -680,6 +804,26 @@ export class ServiceSupervisor {
       } else {
         this.scheduleRecovery(record);
       }
+    }
+  }
+
+  private async confirmRecovery(record: ManagedService): Promise<void> {
+    if (record.stopping || this.shuttingDown) return;
+    if (record.child === undefined || record.child.exitCode !== null) return;
+    const healthy = await this.checkOnce(record);
+    if (!healthy || record.stopping || this.shuttingDown) return;
+    if (record.child === undefined || record.child.exitCode !== null) return;
+    record.healthStatus = 'healthy';
+    record.lastError = null;
+    this.markRecovered(record);
+    this.markHealthy(record);
+    void this.persist().catch(() => undefined);
+  }
+
+  private clearRecoveryConfirm(record: ManagedService): void {
+    if (record.recoveryConfirmTimer !== undefined) {
+      clearTimeout(record.recoveryConfirmTimer);
+      record.recoveryConfirmTimer = undefined;
     }
   }
 
@@ -706,6 +850,7 @@ export class ServiceSupervisor {
 
   private clearHealthy(record: ManagedService): void {
     record.healthySince = undefined;
+    this.clearRecoveryConfirm(record);
     if (record.healthyResetTimer !== undefined) {
       clearTimeout(record.healthyResetTimer);
       record.healthyResetTimer = undefined;
@@ -825,6 +970,7 @@ export class ServiceSupervisor {
   private async stopManaged(record: ManagedService): Promise<void> {
     record.stopping = true;
     this.clearHealthy(record);
+    this.clearRecoveryConfirm(record);
     this.stopHealthMonitor(record);
     if (record.recoverTimer !== undefined) {
       clearTimeout(record.recoverTimer);
